@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * check-watch — the Claude Code hound's ONE question, and the autostage allowlist, against a real repo.
+ * check-watch — the Claude Code hound's ONE question, against a real repo, and the daemon's hands-off index.
  *
  * `npm run check:watch` (needs a build first). No LLM, no network: it builds a throwaway Unity-ish
  * repo in the OS temp dir, installs the real hook, and drives the hound through every branch of the
@@ -215,45 +215,18 @@ f = facts();
 ok(f.addedCs.length === 0, 'a RENAME is not an add — the type was answered under its old path', f.addedCs.join(', '));
 git('reset', '-q', '--hard');
 
-// ── the autostage allowlist ──────────────────────────────────────────
-// The other half of what `ayin watch` writes into a repo: what it puts in the INDEX. Three kinds
-// and nothing else — animator controllers/clips, custom ScriptableObject assets, and .cs that adds
-// no debug code. Everything the allowlist rejects here is a file a developer found in their index
-// and did not put there, which is the complaint this list exists to answer.
+// ── the daemon never touches the index ───────────────────────────────
+// The 10-min working-tree pass used to `git add` what it judged meaningful and `git reset` its own
+// earlier picks. A file in the index that its owner did not put there is the complaint that ended
+// it, so the absence is asserted: no git write to the index anywhere in the daemon.
 
-console.log('\nautostage allowlist (Unity)');
-const { unityStageReason } = await import(`file://${join(ROOT, 'dist', 'watch.js')}`);
-git('reset', '-q', '--hard');
-const cache = new Map();
-const reason = (rel, tracked = true) => unityStageReason(REPO, rel, tracked, cache);
-
-write('Assets/Anim/Card.controller', 'AnimatorController:\n  m_Name: Card\n');
-write('Assets/Prefabs/Hero.prefab', '%YAML 1.1\nGameObject:\n  m_Name: Hero\n');
-write('Assets/Data/LightingData.asset', '%YAML 1.1\nLightingDataAsset:\n  m_Name: LightingData\n');
-write('Assets/Data/Packaged.asset', '%YAML 1.1\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: ffffffffffffffffffffffffffffffff, type: 3}\n');
-write('ProjectSettings/Custom.asset', '%YAML 1.1\nMonoBehaviour:\n  m_Script: {fileID: 11500000, guid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, type: 3}\n');
-write('Assets/Scripts/Noisy.cs', 'public class Noisy {\n  void Go() { UnityEngine.Debug.Log("here"); }\n}\n');
-write('Assets/Scripts/Clean.cs', 'public class Clean {\n  void Go() { UnityEngine.Debug.LogError("real failure"); }\n}\n');
-
-ok(await reason('Assets/Anim/Card.controller', false), 'an animator controller is staged');
-ok(await reason('Assets/Scripts/Deck.asset') === 'custom ScriptableObject asset',
-  'a .asset whose m_Script guid resolves to a project .cs is staged');
-ok(await reason('Assets/Data/Packaged.asset', false) === null,
-  'a .asset whose m_Script guid is NOT a project script is left alone');
-ok(await reason('Assets/Data/LightingData.asset', false) === null,
-  'a .asset that is not a ScriptableObject at all (baked data) is left alone');
-ok(await reason('ProjectSettings/Custom.asset', false) === null,
-  'a ScriptableObject OUTSIDE Assets/ is left alone');
-ok(await reason('Assets/Prefabs/Hero.prefab', false) === null, 'a prefab is never auto-staged');
-ok(await reason('Assets/Scripts/Noisy.cs', false) === null, 'a .cs that adds Debug.Log is left alone');
-ok(await reason('Assets/Scripts/Clean.cs', false), 'a .cs whose only log is Debug.LogError is staged');
-ok(await reason('Assets/Scripts/Card.cs') , 'an unmodified tracked .cs qualifies (no added debug lines)');
-
-// Debug code added to a TRACKED file is judged on the added lines, not the whole file.
-write('Assets/Scripts/Card.cs', readFileSync(join(REPO, 'Assets/Scripts/Card.cs'), 'utf-8') + '// print(x) in a comment\n');
-ok(await reason('Assets/Scripts/Card.cs'), 'a commented-out print does not disqualify a tracked .cs');
-write('Assets/Scripts/Card.cs', readFileSync(join(REPO, 'Assets/Scripts/Card.cs'), 'utf-8').replace('public class Card', 'public class Card // x\n// filler') + '\npublic class Extra { void A() { UnityEngine.Debug.Log(1); } }\n');
-ok(await reason('Assets/Scripts/Card.cs') === null, 'a tracked .cs that ADDS a Debug.Log is left alone');
+console.log('\nthe daemon leaves the index alone');
+const watchJs = readFileSync(join(ROOT, 'dist', 'watch.js'), 'utf-8');
+for (const verb of ['add', 'reset', 'restore', 'rm', 'stage', 'update-index', 'apply']) {
+  ok(!new RegExp(`\\[\\s*['"]${verb}['"]`).test(watchJs), `watch.js runs no \`git ${verb}\``);
+}
+const watchMod = await import(`file://${join(ROOT, 'dist', 'watch.js')}`);
+ok(!('unityStageReason' in watchMod), 'the staging allowlist is gone from the daemon');
 
 rmSync(REPO, { recursive: true, force: true });
 console.log(fails ? `\nwatch check: ${fails} FAILURE(S)\n` : '\nwatch check: ok\n');

@@ -1,18 +1,15 @@
 /**
  * diff/stage.ts — the review page's own staging policy, and the git writes behind it.
  *
- * WHY THIS IS NOT `unityStageReason`. The watch daemon has an allowlist with two properties stated in
- * its own comments and worth keeping: a prefab never gets auto-staged, and *"there is no model
- * judgement in this decision, by design"*. Both are right for a background process that stages while
- * nobody is watching. Neither is right for a button an operator pressed: they chose the moment, they
- * can see the result, and they can undo it with the button next to it. So this is a SECOND policy,
- * deliberately, and the daemon's is untouched. The cost is two policies to keep in step; the
- * alternative was changing background behaviour on every watched repo to serve a foreground click.
+ * THE ONLY STAGING POLICY AYIN HAS. The watch daemon once had its own (`unityStageReason`: stricter,
+ * no prefabs, no model) and staged in the background; it no longer stages at all — see watch.ts. What
+ * is here runs only when an operator asked: a button they pressed, or `/present`. They chose the
+ * moment, they can see the result, and they can undo it with the button next to it.
  *
  * WHAT IT STAGES, in a Unity repo:
  *
  *   .anim .controller   whole file — animation data is authored, not generated
- *   .prefab             whole file — the daemon refuses these; a human pressing Stage does not
+ *   .prefab             whole file — a human pressing Stage chose to take them
  *   .asset              only under Assets/, only a ScriptableObject whose m_Script guid resolves to a
  *                       .cs IN THIS PROJECT. That one guid check is what excludes third-party and
  *                       package assets, and the Assets/ test is what excludes ProjectSettings/ and

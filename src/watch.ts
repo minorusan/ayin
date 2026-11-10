@@ -404,7 +404,7 @@ export function ensureHoundHook(repo: string): boolean {
 // After a report is written, upsert a fenced block in the repo-root agent instruction files listing
 // the pending ayin reports, so the next Claude Code / Gemini CLI session reads them. Managed region
 // only — the rest of each file is untouched; a file is created if absent. These blocks + ayin's
-// report files are excluded from review + staging (see EXCLUDE_PATHSPEC / isStageable).
+// report files are excluded from the review (see EXCLUDE_PATHSPEC / isStageable).
 
 /** The repo-root instruction files ayin maintains — one per coding agent that reads a repo file. */
 const AGENT_FILES = ['CLAUDE.md', 'GEMINI.md'];
@@ -768,64 +768,40 @@ async function reviewMerge(repo: string, commit: string, prev?: string): Promise
   return { status: 'reviewed', note: reportPath };
 }
 
-// ── 10-min working-tree pass: autostage + smell review (the eGPU workhorse) ──
-// Every 10 min, per watched repo, IF the working tree changed since last check: qwen reviews the
-// unstaged work, stages what's meaningful + unstages debug/junk (NO commit, NO push), drafts a
-// conventional-commit message into .git/COMMIT_EDITMSG, and writes AYIN-REPORT-SMELLS-<ts>.md
-// (dangerous ad-hoc solutions, heavy violations, logging suggestions). So you open Fork to ready
-// chores. Fingerprint (ayin's own artifacts + agent files excluded) means it's near-free when idle.
+// ── 10-min working-tree pass: smell review (the eGPU workhorse) ──
+// Every 10 min, per watched repo, IF the working tree changed since last check: the model reviews the
+// uncommitted work, drafts a conventional-commit message into .git/COMMIT_EDITMSG, and writes
+// AYIN-REPORT-SMELLS-<ts>.md (dangerous ad-hoc solutions, heavy violations, logging suggestions).
+// Fingerprint (ayin's own artifacts + agent files excluded) means it's near-free when idle.
+//
+// THE DAEMON NEVER TOUCHES THE INDEX. It used to `git add` what it judged meaningful and unstage its
+// own earlier picks; a background process deciding what belongs in a commit while nobody watches put
+// files in the index their owner did not put there. Staging is the operator's, or an explicit
+// foreground act (`/diff` Stage, `/present`). No `git add`, no `git reset`, here — do not re-add one.
 
 const WORKTREE_REVIEW_MS = 10 * 60 * 1000;
 const WORKTREE_STATE_FILE = join(WATCH_DIR, 'worktree-state.json');
 const MAX_WORKTREE_DIFF = 80_000;
-const MAX_STAGE_BYTES = 2 * 1024 * 1024; // never stage a file bigger than this (blobs/binaries)
 
-// Never stage (secrets + ayin's own artifacts + the agent-file pointers).
+// Never shown to the review (secrets + ayin's own artifacts + the agent-file pointers).
 const SECRET_RE = /(^|\/)(\.env(\.[^/]+)?|[^/]*\.(pem|key|p12|pfx|keystore)|id_rsa|id_ed25519|[^/]*(secret|credential)[^/]*)$/i;
-// Infra the developer manages by hand — never auto-staged, and excluded from the review trigger:
+// Infra the developer manages by hand — excluded from the review and from its trigger:
 // git hooks, Unity ProjectSettings/ + UserSettings/, and editor/IDE settings (.vscode/.idea/.vs,
 // .csproj/.sln/.user/.vsconfig). Deterministic so it holds regardless of the model's judgement.
 const NEVER_STAGE_RE = /(^|\/)(ProjectSettings|UserSettings|Packages|AddressableAssetsData|\.vscode|\.idea|\.vs|hooks)(\/|$)|\.(csproj|sln|user|vsconfig|txt|meta)$/i;
-// ── what ayin is allowed to stage in a Unity repo (ALLOWLIST, deterministic) ──
-// EXACTLY four things. Nothing else, ever, whatever the model proposes:
-//   1. .cs        — and only when the change adds no debug code
-//   2. .controller
-//   3. .anim
-//   4. .asset     — ONLY a custom ScriptableObject instance under Assets/ whose m_Script guid
-//                   resolves to a .cs in this project. Not ProjectSettings, not Addressables
-//                   config, not baked data, not package-owned assets.
-//
-// NOT staged, deliberately: `.meta` sidecars, Addressables (`AddressableAssetsData/`), prefabs,
-// scenes, materials, textures, `.overrideController`, and everything else. Unity rewrites half of
-// these just for opening the editor, and auto-staging them is the whole complaint this allowlist
-// exists to answer. Stage them by hand, deliberately.
-//
-// `.meta` was previously staged as a "sidecar" of anything above. It no longer is — a `.meta`
-// riding along on someone else's judgement is exactly how unrelated churn reached the index.
-const UNITY_ANIM_RE = /\.(anim|controller)$/i;
-// Scratch prints. LogError/LogWarning/LogException are deliberate production error reporting and
-// are NOT debug code; Debug.Log and friends are what gets left behind.
-const DEBUG_CODE_RE = /\b(?:UnityEngine\.)?Debug\.Log(?:Format)?\s*\(|(?:^|[^.\w])print\s*\(|\bConsole\.(?:Write|WriteLine)\s*\(|\bSystem\.Diagnostics\.Debug\.(?:Write|WriteLine)\s*\(/;
-// A Unity MonoScript reference inside a .asset: `m_Script: {fileID: 11500000, guid: <32 hex>, …}`.
-// fileID 11500000 IS MonoScript — an .asset carrying one is a ScriptableObject instance.
-const MONO_SCRIPT_RE = /m_Script:\s*\{fileID:\s*11500000,\s*guid:\s*([0-9a-f]{32})/;
-
 function isStageable(path: string): boolean {
   const base = path.split('/').pop() || path;
   if (isAyinReviewPath(path)) return false;
   if (AYIN_REPORT_RE.test(base)) return false;
-  // ayin's own managed file — the agent-file pointer block. The dev decides when that gets
-  // committed; auto-staging it would commit ayin's bookkeeping for them.
+  // ayin's own managed file — the agent-file pointer block; not the developer's work to review.
   if (AGENT_FILES.includes(base)) return false;
   if (SECRET_RE.test(path)) return false;
   if (NEVER_STAGE_RE.test(path)) return false;
   return true;
 }
 
-/** `staged` is the LEDGER of paths ayin itself staged, per repo. It is the whole reason ayin can
- *  clean up after itself without ever touching the developer's own `git add`: a path is only
- *  unstaged if ayin put it there and it no longer qualifies. Persisted, so a power cut between
- *  staging and the next pass doesn't turn ayin's work into the developer's. */
+/** `staged` is LEGACY: the ledger an older build kept of paths it had staged. Nothing reads it and
+ *  the next pass drops it; whatever that build left in the index stays there for its owner to judge. */
 interface WorktreeState { [repo: string]: { fingerprint: string; at: number; staged?: string[] } }
 function loadWorktreeState(): WorktreeState {
   try { return existsSync(WORKTREE_STATE_FILE) ? JSON.parse(readFileSync(WORKTREE_STATE_FILE, 'utf-8')) : {}; } catch { return {}; }
@@ -866,7 +842,6 @@ async function mergeOrRebaseInProgress(repo: string): Promise<boolean> {
 }
 
 interface WorktreePlan {
-  files: Array<{ path: string; stage: boolean; reason?: string }>;
   commit?: { type?: string; scope?: string; subject?: string; body?: string };
   smells?: Array<{ severity?: string; where?: string; issue?: string; fix?: string }>;
   logging?: string[];
@@ -875,69 +850,12 @@ function parseWorktreePlan(raw: string): WorktreePlan | null {
   const m = raw.match(/```json\s*([\s\S]*?)```/) || raw.match(/(\{[\s\S]*\})/);
   if (!m) return null;
   try {
-    const o = JSON.parse(m[1]);
-    if (!Array.isArray(o.files)) o.files = [];
-    return o as WorktreePlan;
+    return JSON.parse(m[1]) as WorktreePlan;
   } catch { return null; }
 }
 function commitText(c: NonNullable<WorktreePlan['commit']>): string {
   const head = `${c.type || 'chore'}${c.scope ? `(${c.scope})` : ''}: ${c.subject || 'work in progress'}`;
   return c.body ? `${head}\n\n${c.body}\n` : `${head}\n`;
-}
-
-// ── the Unity staging allowlist, evaluated per file ──────────────────
-
-/** The lines this file ADDS relative to HEAD — the whole file when it is untracked. What a change
- *  removes can't introduce debug code, so only additions are inspected. */
-async function addedLines(repo: string, path: string, tracked: boolean): Promise<string[]> {
-  if (!tracked) {
-    // Bounded: an untracked file can be anything, including a multi-MB generated .cs. A file over
-    // the stage cap is never staged anyway, so reading past it buys nothing.
-    try {
-      if (statSync(join(repo, path)).size > MAX_STAGE_BYTES) return [];
-      return readFileSync(join(repo, path), 'utf-8').split('\n');
-    } catch { return []; }
-  }
-  const res = await git(repo, ['diff', 'HEAD', '--', path], 2 * 1024 * 1024);
-  return res.stdout.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).map(l => l.slice(1));
-}
-
-/** Does this change introduce live debug output? Line comments are stripped first: a commented-out
- *  `// print(x)` is dead code for the reviewer to flag, not a reason to withhold the whole file from
- *  the index forever — and "why won't ayin stage this file" with no visible cause is its own bug. */
-function addsDebugCode(lines: string[]): boolean {
-  return lines.some(l => DEBUG_CODE_RE.test(l.replace(/\/\/.*$/, '')));
-}
-
-/** Does the guid belong to a .cs in THIS project (rather than a package or Unity itself)? One
- *  `git grep` per distinct guid, cached for the pass. */
-async function guidIsProjectScript(repo: string, guid: string, cache: Map<string, boolean>): Promise<boolean> {
-  const cached = cache.get(guid);
-  if (cached !== undefined) return cached;
-  const res = await git(repo, ['grep', '-l', '--untracked', '-F', '-e', `guid: ${guid}`, '--', 'Assets/*.cs.meta'], 200_000);
-  const hit = res.stdout.trim().length > 0;
-  cache.set(guid, hit);
-  return hit;
-}
-
-/** Why ayin may stage this path in a Unity repo, or null for "leave it alone". The allowlist is the
- *  whole policy — there is no model judgement in this decision, by design. */
-export async function unityStageReason(
-  repo: string, path: string, tracked: boolean, guidCache: Map<string, boolean>,
-): Promise<string | null> {
-  if (UNITY_ANIM_RE.test(path)) return 'animator controller / clip';
-  if (/\.cs$/i.test(path)) {
-    return addsDebugCode(await addedLines(repo, path, tracked)) ? null : 'C# source, no debug code added';
-  }
-  if (/\.asset$/i.test(path)) {
-    if (!/^Assets\//.test(path)) return null; // ProjectSettings/, Packages/, anything outside the project
-    let text = '';
-    try { text = readFileSync(join(repo, path), 'utf-8').slice(0, 64 * 1024); } catch { return null; }
-    const guid = text.match(MONO_SCRIPT_RE)?.[1];
-    if (!guid) return null; // not a ScriptableObject instance (baked data, a built-in asset type, …)
-    return (await guidIsProjectScript(repo, guid, guidCache)) ? 'custom ScriptableObject asset' : null;
-  }
-  return null;
 }
 
 function buildWorktreePrompt(files: string[], status: string, diff: string, truncated: boolean): string {
@@ -949,21 +867,11 @@ function buildWorktreePrompt(files: string[], status: string, diff: string, trun
   });
 }
 
-interface Applied { staged: Array<{ path: string; why: string }>; unstaged: string[] }
-
-function buildSmellReport(plan: WorktreePlan | null, raw: string, applied: Applied): string {
+function buildSmellReport(plan: WorktreePlan | null, raw: string): string {
   const when = new Date().toISOString();
-  const stagedSet = new Set(applied.staged.map(s => s.path));
-  const stagedLines = applied.staged.map(s => `- \`${s.path}\` — ${s.why}`).join('\n') || '- (none)';
-  const unstagedLines = applied.unstaged.map(p => `- \`${p}\` — ayin had staged it; it no longer qualifies`).join('\n');
   if (!plan) {
-    return `# Ayin working-tree review — ${when}\n\n_(could not parse a staging plan from the model — staging is deterministic and ran anyway; raw output below)_\n\n## Staged\n${stagedLines}\n\n${raw.trim()}\n`;
+    return `# Ayin working-tree review — ${when}\n\n_(could not parse the model's review; raw output below)_\n\n${raw.trim()}\n`;
   }
-  const staged = stagedLines;
-  const skipped = [
-    unstagedLines,
-    plan.files.filter(f => !stagedSet.has(f.path)).map(f => `- \`${f.path}\`${f.reason ? ` — ${f.reason}` : ''}`).join('\n'),
-  ].filter(Boolean).join('\n') || '- (none)';
   const smells = (plan.smells || []).length
     ? plan.smells!.map(s => `### [${s.severity || '?'}] ${s.where || ''}\n- **Issue:** ${s.issue || ''}\n- **Fix:** ${s.fix || ''}`).join('\n\n')
     : 'None flagged.';
@@ -971,13 +879,7 @@ function buildSmellReport(plan: WorktreePlan | null, raw: string, applied: Appli
   const msg = plan.commit?.subject ? commitText(plan.commit) : '(none drafted)';
   return `# Ayin working-tree review — ${when}
 
-_Applied: staged ${applied.staged.length}, unstaged ${applied.unstaged.length}. **No commit, no push** — review in your git client and commit when ready._
-
-## Staged by ayin
-${staged}
-
-## Left alone (yours to stage, or debug / junk / unsure)
-${skipped}
+_Review only: **nothing staged, no commit, no push** — the index is exactly as you left it._
 
 ## Proposed commit message
 \`\`\`
@@ -993,26 +895,14 @@ ${logging}
 `;
 }
 
-/** Stage exactly one path — nothing rides along. No `.meta` sidecar, no sibling, no inference.
- *  Every staged path had to earn it on its own through the allowlist. */
-async function stageOne(repo: string, path: string): Promise<boolean> {
-  const abs = join(repo, path);
-  try {
-    if (!existsSync(abs) || statSync(abs).size > MAX_STAGE_BYTES) return false;
-    return (await git(repo, ['add', '--', path])).ok;
-  } catch { return false; }
-}
-
-async function reviewWorktree(repo: string, ledger: string[]): Promise<string[]> {
+async function reviewWorktree(repo: string): Promise<void> {
   // -uall (untracked-files=all): without it, git collapses an entirely-new, never-before-seen
-  // directory to one line (`?? Assets/NewFeature/`) instead of listing the files inside it — so a
-  // brand-new Unity feature folder (script + anim added together, a common workflow) would never
-  // individually match the allowlist. Cheap: this repo's untracked set is small by review time.
+  // directory to one line (`?? Assets/NewFeature/`) instead of listing the files inside it, and the
+  // review would be told about a folder rather than its files.
   const statusRes = await git(repo, ['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall']);
   const rows = statusRes.stdout.split('\n').filter(Boolean).map(l => ({ xy: l.slice(0, 2), path: l.slice(3) }));
-  const untracked = new Set(rows.filter(r => r.xy === '??').map(r => r.path));
   const files = rows.map(r => r.path).filter(isStageable);
-  if (files.length === 0) return [];
+  if (files.length === 0) return;
 
   let diff = (await git(repo, ['diff', 'HEAD', '--', '.', ...EXCLUDE_PATHSPEC], MAX_WORKTREE_DIFF + 4096)).stdout;
   const truncated = diff.length > MAX_WORKTREE_DIFF;
@@ -1024,43 +914,6 @@ async function reviewWorktree(repo: string, ledger: string[]): Promise<string[]>
     { role: 'user', content: buildWorktreePrompt(files, statusRes.stdout, diff, truncated) },
   ]);
   const plan = parseWorktreePlan(raw);
-
-  // ── staging ────────────────────────────────────────────────────────
-  // Unity repo → the ALLOWLIST decides, not the model: animator controllers/clips, custom
-  // ScriptableObject assets, and .cs that adds no debug code (plus .meta sidecars). The model's
-  // stage:true is ignored entirely here — a plan that wants a prefab staged does not get one.
-  // Non-Unity repo → the model still proposes, but the same .cs debug veto applies.
-  const applied: Applied = { staged: [], unstaged: [] };
-  const unity = isUnityRepo(repo);
-  const guidCache = new Map<string, boolean>();
-  const qualifies = new Map<string, string>(); // path → why, for everything ayin is allowed to stage
-
-  if (unity) {
-    for (const f of files) {
-      const why = await unityStageReason(repo, f, !untracked.has(f), guidCache);
-      if (why) qualifies.set(f, why);
-    }
-  } else if (plan) {
-    for (const f of plan.files) {
-      if (!f.path || !f.stage || !isStageable(f.path) || !files.includes(f.path)) continue;
-      if (/\.cs$/i.test(f.path) && addsDebugCode(await addedLines(repo, f.path, !untracked.has(f.path)))) continue;
-      qualifies.set(f.path, f.reason || 'model: meaningful work');
-    }
-  }
-  for (const [path, why] of qualifies) {
-    if (await stageOne(repo, path)) applied.staged.push({ path, why });
-  }
-
-  // Clean up after OURSELVES only. A path is unstaged solely when ayin staged it on an earlier pass
-  // and it no longer qualifies (a .cs that just grew a Debug.Log, an asset that stopped being a
-  // custom ScriptableObject). The developer's own `git add` is never touched — unstaging deliberate
-  // work is a worse failure than leaving junk in the index.
-  for (const path of ledger) {
-    if (qualifies.has(path)) continue;
-    if (!(await git(repo, ['diff', '--cached', '--name-only', '--', path])).stdout.trim()) continue;
-    await git(repo, ['reset', '-q', 'HEAD', '--', path]);
-    applied.unstaged.push(path);
-  }
 
   if (plan?.commit?.subject) {
     const gd = await absGitDir(repo);
@@ -1087,9 +940,9 @@ async function reviewWorktree(repo: string, ledger: string[]): Promise<string[]>
   // own file, and one lands per worktree pass — ayin's own checkout had accumulated twelve of them at
   // its root, listed in its CLAUDE.md. See `ayin-dir.ts`; the directory ignores itself.
   const reportPath = join(ensureAyinDir(repo, 'reports'), `AYIN-REPORT-SMELLS-${ts}.md`);
-  writeFileSync(reportPath, buildSmellReport(plan, raw, applied));
-  out(`  → ${reportPath} (staged ${applied.staged.length}, unstaged ${applied.unstaged.length}) — NO commit`);
-  log('INFO', 'worktree_reviewed', { repo, staged: String(applied.staged.length), unstaged: String(applied.unstaged.length), parsed: String(!!plan) });
+  writeFileSync(reportPath, buildSmellReport(plan, raw));
+  out(`  → ${reportPath} — index untouched`);
+  log('INFO', 'worktree_reviewed', { repo, parsed: String(!!plan) });
   upsertAgentReports(repo);
   const high = (plan?.smells || []).filter(s => (s.severity || '').toLowerCase() === 'high');
   if (high.length) {
@@ -1099,7 +952,6 @@ async function reviewWorktree(repo: string, ledger: string[]): Promise<string[]>
       `${first.where ? first.where + ': ' : ''}${first.issue || 'high-severity finding'} — see ${reportPath.split('/').pop()}`,
     );
   }
-  return applied.staged.map(s => s.path);
 }
 
 /** The 10-min pass over all watched repos whose working tree changed since last check. Takes the
@@ -1111,7 +963,7 @@ async function runWorktreePass(): Promise<void> {
   const changed: string[] = [];
   for (const repo of repos) {
     if (!existsSync(repo)) continue;
-    if (await mergeOrRebaseInProgress(repo)) continue; // don't touch the index mid-merge/rebase
+    if (await mergeOrRebaseInProgress(repo)) continue; // a half-resolved conflict is not work to review
     const fp = await worktreeFingerprint(repo);
     if (fp && fp !== state[repo]?.fingerprint) changed.push(repo);
   }
@@ -1119,13 +971,9 @@ async function runWorktreePass(): Promise<void> {
 
   await refreshActiveModel().catch(() => {});
   for (const repo of changed) {
-    // The ledger persists across passes AND across a power cut: what ayin staged stays ayin's to
-    // clean up, and a crash between staging and the next pass never re-attributes it to the dev.
-    let ledger = state[repo]?.staged ?? [];
-    try { ledger = await reviewWorktree(repo, ledger); }
+    try { await reviewWorktree(repo); }
     catch (err) { log('WARN', 'worktree_review_failed', { repo, error: (err instanceof Error ? err.message : String(err)).slice(0, 200) }); }
-    // Recompute AFTER staging (staging flips porcelain XY codes) so we don't re-trigger on our own work.
-    state[repo] = { fingerprint: await worktreeFingerprint(repo), at: Date.now(), staged: ledger };
+    state[repo] = { fingerprint: await worktreeFingerprint(repo), at: Date.now() };
     saveWorktreeState(state);
   }
 }
@@ -1331,7 +1179,7 @@ export async function runWatch(args: string[]): Promise<void> {
       await processBacklog(retryState);
       if (Date.now() - lastWorktreeAt >= WORKTREE_REVIEW_MS) {
         lastWorktreeAt = Date.now();
-        await runWorktreePass(); // autostage + smell review of any watched repo whose tree changed
+        await runWorktreePass(); // smell review of any watched repo whose tree changed — never stages
       }
       if (Date.now() - lastWeaveAt >= WEAVE_CHECK_MS) {
         lastWeaveAt = Date.now();

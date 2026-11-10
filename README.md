@@ -745,29 +745,25 @@ only when its bytes actually change.
 > `/usr/local/lib/node_modules/ayin/dist/index.js` — then a restart after `ayin update` is all it
 > takes. Also set `AYIN_MODEL_URL` and `PATH` in the unit: launchd does **not** read your shell profile.
 
-**Working-tree pass — the one that stages for you.** Every **10 min** (`WORKTREE_REVIEW_MS`) the
+**Working-tree pass — a review, never a `git add`.** Every **10 min** (`WORKTREE_REVIEW_MS`) the
 daemon fingerprints each watched repo's *unstaged* work (`git diff` + untracked, ayin's own outputs
-excluded) and, when that fingerprint changes, asks the LLM to triage it. It then acts on the plan:
+excluded) and, when that fingerprint changes, asks the LLM to review it. It then:
 
-- **`git add`s** what the model calls meaningful — C# sources, `.anim`/`.controller`/
-  `.overrideController`, `.asset` data assets, plus normal source/tests/docs.
-- **`git reset`s** (leaves unstaged) debug scaffolding, stray `Debug.Log`/`console.log`,
-  commented-out experiments, scratch files, editor cruft. **Unsure → unstaged**, deliberately.
-- **Never stages, regardless of what the model says** (`isStageable` / `NEVER_STAGE_RE`, applied
-  after the LLM so a bad plan can't override it): ayin's own reports, `CLAUDE.md`/`GEMINI.md`,
-  `.gitignore`, anything matching the secret pattern, Unity `ProjectSettings`/`UserSettings`/
-  `Packages`, IDE dirs (`.vscode`/`.idea`/`.vs`), `.git/hooks`, `*.csproj`/`*.sln`/`*.user`/
-  `*.vsconfig`/`*.txt`, and any file over **2 MiB** (`MAX_STAGE_BYTES` — no blobs).
-- **Drafts the commit message** into `.git/COMMIT_EDITMSG`, so `git commit` / your git client
+- **Drafts a commit message** into `.git/COMMIT_EDITMSG`, so `git commit` / your git client
   prefills it.
-- Writes `AYIN-REPORT-SMELLS-<timestamp>.md` (staged vs left-unstaged, the proposed message, danger
-  findings, logging suggestions) and pushes a notification for any **high**-severity finding.
+- Writes `AYIN-REPORT-SMELLS-<timestamp>.md` (the proposed message, danger findings, logging
+  suggestions) and pushes a notification for any **high**-severity finding.
+- **Never shows the model** (`isStageable` / `NEVER_STAGE_RE`): ayin's own reports,
+  `CLAUDE.md`/`GEMINI.md`, anything matching the secret pattern, Unity `ProjectSettings`/
+  `UserSettings`/`Packages`, IDE dirs (`.vscode`/`.idea`/`.vs`), `.git/hooks`,
+  `*.csproj`/`*.sln`/`*.user`/`*.vsconfig`/`*.txt`.
 
-**It stages but never commits and never pushes** — the index is a suggestion you review. `git reset`
-undoes it entirely. It skips a repo mid-merge/mid-rebase (`MERGE_HEAD`, `rebase-*`, `CHERRY_PICK_HEAD`,
-`REVERT_HEAD`) so it can't corrupt a conflict resolution, and the fingerprint is recomputed *after*
-staging so its own `git add` doesn't retrigger the pass. Because it needs the llm authority, a busy
-resource defers the pass rather than running it on the side.
+**It never stages, never unstages, never commits and never pushes** — your index is exactly as you
+left it. (It used to `git add` what it judged meaningful; files appearing in an index their owner did
+not put there ended that.) Staging is yours, or an explicit act: the **Stage** button on `/diff`, or
+`/present`. It skips a repo mid-merge/mid-rebase (`MERGE_HEAD`, `rebase-*`, `CHERRY_PICK_HEAD`,
+`REVERT_HEAD`). Because it needs the llm authority, a busy resource defers the pass rather than
+running it on the side.
 
 **Repo hygiene** — alongside the hooks, `ayin watch` maintains two managed blocks in every watched
 repo (and re-asserts them in the 5-min self-heal, so a reset or fresh clone gets them back):
@@ -811,20 +807,6 @@ with full hierarchy paths (`MonoBehaviour at Path/To/Object · field old → new
 prefabs/scenes/assets. The review links to it and the reviewer is fed its content as ground
 truth. Tool path: `~/tools/unity_asset_diff.py` or `AYIN_UNITY_DIFF`. Non-Unity repos never
 spawn it and get only the review file.
-
-In a Unity repo the 10-min autostage pass does **not** ask the model what to stage — an allowlist
-decides, and it is short on purpose. Three kinds go into the index and nothing else: **animator
-controllers and clips** (`.anim`, `.controller`, `.overrideController`); **custom ScriptableObject
-assets** (a `.asset` under `Assets/` whose `m_Script` guid resolves to a script in this project —
-not baked lighting data, not a package's asset, not anything under `ProjectSettings/`); and **`.cs`
-files that add no debug code** (`Debug.Log`, `print(`, `Console.Write*` in the added lines;
-`Debug.LogError`/`LogWarning` are real error handling and don't count, and a commented-out
-`// print(x)` is a smell for the report rather than a silent veto). Each goes in with its `.meta`
-sidecar — an asset committed without one is a broken Unity commit.
-
-**Prefabs and scenes are never auto-staged.** Opening a scene rewrites it, which made them the
-largest source of things appearing in your index that you did not put there. And ayin only ever
-unstages **its own** past staging, tracked in a persisted ledger: your `git add` is never reverted.
 
 ## `/sentinaile` — a standing watch
 

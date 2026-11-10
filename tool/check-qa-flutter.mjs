@@ -315,7 +315,7 @@ console.log('\n— what the turn created is answered by git, and outside git not
   ok(!added.has('lib/widgets/old.dart'), 'and a committed file it modified is not');
   execFileSync('git', ['add', 'lib/widgets/new.dart'], { cwd: dir });
   ok(shape.newlyAddedFiles(dir).has('lib/widgets/new.dart'),
-    'still true once it is staged — ayin\'s own watch daemon stages as it goes');
+    'still true once it is staged — an operator may stage mid-turn');
   rmSync(dir, { recursive: true, force: true });
 }
 
