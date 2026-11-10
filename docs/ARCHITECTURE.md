@@ -3038,10 +3038,10 @@ A presented turn does not just describe the work — it **stages it and opens it
 me the work", and the next thing an operator does with shown work is look at what changed and decide what
 goes in the commit.
 
-The policy is not new: it is `diff/stage.ts#autoStage`, the same one the watch daemon uses — C# staged line
+The policy is not new: it is `diff/stage.ts#autoStage`, the same one the `/diff` Stage button uses — C# staged line
 by line with **live debug output held back**, `.meta` following the asset it belongs to, a `.asset` only
 when it is a ScriptableObject of a script in this project, prefabs and animator files whole, nothing over
-the size cap. A second copy of those rules would drift from the daemon's and the two would then disagree
+the size cap. A second copy of those rules would drift from the button's and the two would then disagree
 about what a commit should contain. What was **held back is printed**: the operator is about to commit and
 the part left behind is still in their tree, so silence there would be ayin quietly deciding what belongs
 in a commit. Files staged are then opened in one editor invocation (`code a b c`, capped at 12 tabs —
@@ -4295,12 +4295,8 @@ Two things that are load-bearing rather than cosmetic, both argued in [`DIFF.md`
   shell commands while these move the index and nothing else. The path is still validated: traversal,
   absolute and flag-shaped (`--cached`) paths are refused before they reach git.
 
-  `POST /api/diff/autostage` is the project-type pass, and it is **deliberately a second policy**
-  rather than a change to `unityStageReason`. The daemon's allowlist states two things worth keeping —
-  a prefab is never auto-staged, and *"there is no model judgement in this decision, by design"* —
-  both correct for a background process staging while nobody watches, neither correct for a button an
-  operator pressed. The cost is two policies to keep in step; the alternative was changing background
-  behaviour on every watched repo to serve a foreground click. In a Unity repo it stages
+  `POST /api/diff/autostage` is the project-type pass — the only staging policy ayin has, since the
+  watch daemon no longer stages anything. In a Unity repo it stages
   `.anim`/`.controller` and `.prefab` whole; an `.asset` only under `Assets/` **and** only when its
   `m_Script` guid resolves to a `.cs` in this project (that guid check is what excludes third-party
   and package assets; the `Assets/` test is what excludes `ProjectSettings`/`EditorSettings`, which are
@@ -4963,50 +4959,35 @@ The moving parts, designed to survive interruption at any point:
   `AYIN_WATCH_HOUND=0` remains the per-process opt-out.
 - **Guards**: commits touching only `reviews/**` (or a root `AYIN-REPORT-*.md`) are skipped (no
   review-of-review loop); the agent files and everything under `reviews/` are excluded from the
-  working-tree fingerprint, the review diff, and auto-staging — so ayin writing its own reports
-  or pointer block never re-triggers a pass and never commits its own bookkeeping;
+  working-tree fingerprint and the review diff — so ayin writing its own reports
+  or pointer block never re-triggers a pass;
   vanished commits (rebase/gc) are ledgered as `gone`; LLM/backend failures retry with
   linear backoff up to 5 attempts, then are ledgered as `failed`.
-- **Autostage pass** (every 10 min, only repos whose working tree changed): a deterministic gate
-  (`NEVER_STAGE_RE` — `ProjectSettings/`, `UserSettings/`, `Packages/`, `.vscode/`, `.idea/`,
-  `.vs/`, `hooks/`, `*.csproj/.sln/.user/.vsconfig/.txt` — plus `SECRET_RE` for `.env*`/keys/
-  `id_rsa`/`id_ed25519`/anything named `*secret*`/`*credential*`, and ayin's own output paths)
-  drops files before the model ever sees them. What's left goes to the LLM, told to
-  `stage:true` real source (`.cs`, `.anim`/`.controller`/`.overrideController`/`.asset`, normal
-  source/tests/docs) and `stage:false` debug scaffolding, stray logs, commented-out experiments,
-  scratch files, editor cruft — defaulting to `false` when unsure. Its plan is re-filtered through
-  the same gate before `git add` runs, plus a 2 MB size cap. Never commits — only stages/unstages
-  and drafts `.git/COMMIT_EDITMSG`.
-- **In a Unity repo the model does not decide staging at all** — an ALLOWLIST does
-  (`unityStageReason`), and it is the whole policy. Exactly three kinds are staged:
-  1. **animator controllers and clips** — `.anim`, `.controller`, `.overrideController`;
-  2. **custom ScriptableObject assets** — a `.asset` under `Assets/` whose
-     `m_Script: {fileID: 11500000, guid: …}` resolves to a `.cs` in this project (one cached
-     `git grep` over `Assets/*.cs.meta` per distinct guid). A `.asset` that is baked data, a
-     built-in type, package-owned, or outside `Assets/` is left alone;
-  3. **`.cs` files that add no debug code** — the added lines (working tree vs HEAD; the whole file
-     when untracked) are checked against `DEBUG_CODE_RE` — `Debug.Log`/`LogFormat`, `print(`,
-     `Console.Write*`, `System.Diagnostics.Debug.Write*` — with `//` line comments stripped first,
-     so a commented-out `// print(x)` is a smell for the report, not an invisible staging veto.
-     `Debug.LogError`/`LogWarning`/`LogException` are deliberate error reporting and do not
-     disqualify a file.
-
-  Plus the `.meta` sidecar of anything staged above (`stageWithSidecar`) — a new asset committed
-  without its `.meta` is a broken Unity commit. **Prefabs and scenes are never auto-staged**:
-  opening a scene rewrites it, which made them the largest source of accidental churn in the index.
-  Stage those deliberately, by hand.
-- **Unstaging is limited to ayin's own work.** `worktree-state.json` carries a per-repo `staged`
-  ledger of what ayin put in the index; a path is unstaged only if it is in that ledger and no
-  longer qualifies. A developer's own `git add` is never reverted — unstaging deliberate work is a
-  worse failure than leaving junk behind. The ledger is persisted, so a power cut between staging
-  and the next pass cannot re-attribute ayin's staging to the developer.
-- The status scan behind all of this (and the model's file list) uses `-uall`/`--untracked-files=all`
-  — without it, git collapses a brand-new, never-before-seen directory to one summary line
-  (`?? Assets/NewFeature/`) instead of the files inside it, so a new Unity feature folder added all
-  at once (script + anim together — a common workflow) would silently match nothing.
+- **Working-tree pass** (every 10 min, only repos whose working tree changed): a review, and nothing
+  but a review. A deterministic gate (`NEVER_STAGE_RE` — `ProjectSettings/`, `UserSettings/`,
+  `Packages/`, `.vscode/`, `.idea/`, `.vs/`, `hooks/`, `*.csproj/.sln/.user/.vsconfig/.txt` — plus
+  `SECRET_RE` for `.env*`/keys/`id_rsa`/`id_ed25519`/anything named `*secret*`/`*credential*`, and
+  ayin's own output paths) drops files before the model ever sees them. What's left goes to the LLM
+  (`worktreeReview.txt`), which returns a commit message, smells and logging suggestions. The pass
+  drafts `.git/COMMIT_EDITMSG` and writes `AYIN-REPORT-SMELLS-<ts>.md`.
+- **The daemon never touches the index.** It used to: the pass ran `git add` on what the model (or,
+  in a Unity repo, an allowlist — `unityStageReason`) judged meaningful, and `git reset` on its own
+  earlier picks, tracked in a `staged` ledger in `worktree-state.json`. A background process deciding
+  what belongs in a commit while nobody watches put files in the index their owner did not put
+  there, and that was removed outright rather than narrowed again — no `git add`, no `git reset`, no
+  ledger. Staging is the operator's, or an explicit foreground act: the `/diff` Stage button and
+  `/present`, both through `diff/stage.ts#autoStage`. A `staged` key left in `worktree-state.json` by
+  an older build is ignored and dropped on the next pass; whatever that build left in the index stays
+  there for its owner to judge. Because the message in `COMMIT_EDITMSG` is drafted from the whole
+  uncommitted diff, it describes what is lying in the tree; the ticket-aware `draftCommit` that runs
+  after it reads `--cached` only and overwrites it when something is staged.
+- The status scan behind the model's file list uses `-uall`/`--untracked-files=all` — without it,
+  git collapses a brand-new, never-before-seen directory to one summary line
+  (`?? Assets/NewFeature/`) instead of the files inside it.
 - `npm run check:watch` (`tool/check-watch.mjs`) is the offline gate for both halves of what
-  `ayin watch` writes into a repo: the hound's deterministic facts and this allowlist. No model, no
-  network — it builds a throwaway Unity-ish repo in the temp dir and asserts each decision.
+  `ayin watch` writes into a repo: the hound's deterministic facts, and the assertion that the built
+  daemon contains no git write to the index. No model, no network — it builds a throwaway Unity-ish
+  repo in the temp dir and asserts each decision.
 
 ### Weave — the design follows the source (`src/weave/`)
 
@@ -6041,8 +6022,8 @@ can finish — see the warning in `SETUP.md`.
 src/
 ├── index.ts            entry; interactive vs headless (-p) vs `watch`; overlays; input handling
 ├── watch.ts            repo watcher daemon: post-commit/post-merge → reviews/<hash>/{CodeReview,
-│                       AssetDiff,MergeReport}.md; 10-min working-tree pass → autostage meaningful /
-│                       unstage junk (NO commit) + .git/COMMIT_EDITMSG + AYIN-REPORT-SMELLS; upserts a
+│                       AssetDiff,MergeReport}.md; 10-min working-tree pass → review only (never
+│                       stages, NO commit): .git/COMMIT_EDITMSG + AYIN-REPORT-SMELLS; upserts a
 │                       CLAUDE.md + GEMINI.md report pointer only — no .gitignore, no cruft list;
 │                       chains onto foreign hooks; 5-min hook self-heal
 ├── resource-client.ts  backend resource door (POST /resource/<name>) + shared llm-authority dance
@@ -6156,7 +6137,7 @@ tool/
 └── check-watch.mjs     `npm run check:watch` — what `ayin watch` writes into a repo, against a
                         throwaway Unity-ish git repo in the temp dir: every branch of the hound's one
                         question — the four ways it must stay silent, the nudge it emits, the
-                        rendered-page fallback — and the autostage allowlist. No model, no network.
+                        rendered-page fallback — and that the daemon runs no git index write. No model, no network.
                         Run it whenever you touch watch.ts or assets/ayin-hound.mjs.
 ```
 

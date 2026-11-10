@@ -5,11 +5,11 @@
  * half the job: the next thing they do, every time, is look at what changed and decide what goes in the
  * commit. So a presented turn stages per this project's policy and opens the changed files in the editor.
  *
- * THE POLICY IS NOT NEW HERE. `diff/stage.ts#autoStage` already holds it, and it is the same one the watch
- * daemon uses — C# staged line by line with live debug output HELD BACK, `.meta` following the asset it
+ * THE POLICY IS NOT NEW HERE. `diff/stage.ts#autoStage` already holds it, and it is the same one the
+ * `/diff` Stage button uses — C# staged line by line with live debug output HELD BACK, `.meta` following the asset it
  * belongs to, a `.asset` only when it is a ScriptableObject of a script in this project, prefabs and
  * animator files whole, nothing over the size cap. A second copy of those rules would drift from the
- * daemon's, and the two would then disagree about what a commit should contain.
+ * button's, and the two would then disagree about what a commit should contain.
  *
  * WHAT IS HELD BACK IS SAID OUT LOUD. A file staged "without 3 live debug lines" is the case an operator
  * must know about — they are about to commit, and the part left unstaged is still in their tree. Silence

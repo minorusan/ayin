@@ -278,7 +278,7 @@ ok(res.policy === 'unity', 'a Unity repo gets the Unity policy', res.policy);
 ok(res.outcomes.length === 6, 'every changed file gets an outcome, INCLUDING the first status line',
   `${res.outcomes.length}: ${res.outcomes.map((o) => o.path).join(', ')}`);
 ok(why('Assets/Anim/Hero.controller').staged === true, 'an animator controller is staged');
-ok(why('Assets/Prefabs/Hero.prefab').staged === true, 'a prefab IS staged here — unlike the daemon allowlist');
+ok(why('Assets/Prefabs/Hero.prefab').staged === true, 'a prefab IS staged — the operator pressed Stage');
 ok(why('Assets/Data/Good.asset').staged === true, 'a ScriptableObject of a project script is staged');
 ok(why('Assets/ThirdParty/Vendor.asset').staged === false, 'a third-party asset guid is left alone');
 ok(why('Assets/Data/Baked.asset').staged === false, 'baked data with no m_Script is left alone');
@@ -291,7 +291,7 @@ ok(res.outcomes.every((o) => typeof o.why === 'string' && o.why.length > 0),
 //
 // `/present` means "show me the work", and the last thing an operator does with shown work is stage it
 // and look at it. So a presented turn runs this policy and opens what it staged — and it must reuse
-// autoStage rather than re-deciding, or the presenter and the watch daemon would disagree about what
+// autoStage rather than re-deciding, or the presenter and the /diff Stage button would disagree about what
 // belongs in a commit. Headless here, so nothing may open: that gate lives in editor.ts, and this
 // asserts the handoff respects it rather than launching a window on a machine with no desk.
 const { stageAndOpenForPresentation, renderHandoff } = await import(`file://${join(ROOT, 'dist', 'presenter', 'handoff.js')}`);
