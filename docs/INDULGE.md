@@ -222,6 +222,8 @@ ayin indulge --report                            # the audit markdown
 ayin indulge --import <dir>                      # a corpus built elsewhere
 ayin indulge --import --server <host>:<port>      # ...or pulled from a corpus SERVER
 ayin indulge --dry-run                           # what it WOULD do; spends nothing
+ayin indulge --about "<topic>" --branch <ref>    # ayin plans the domains + focus, then builds as a job
+ayin indulge --jobs                              # topic jobs; resumes any a restart interrupted
 ayin indulge --deep                              # full explore per question (~8x slower)
 ```
 
@@ -230,6 +232,63 @@ disable injection entirely — because *"does retrieval help?"* is answered by r
 with it off, not by intuition.
 
 ---
+
+## `--about <topic>` — the operator names a subject, ayin names the domains
+
+Every good corpus so far depended on domain phrases written the way the tree is laid out, and every bad
+one on phrases that were not. Knowing the layout is exactly what a model holding a directory listing can
+do and a person typing from memory cannot. So:
+
+```bash
+ayin indulge --about "<topic>" [--branch <ref>] [--plan-only | --detach]
+```
+
+or, in a chat, *"indulge on the checkout popup, it's on feature/checkout/main"* — the `indulge` tool
+(`src/tools/defs/indulge.ts`) is a thin door onto the same command (`action` plan · start · jobs · stop).
+
+**Planning (`topic.ts`) is one model call; the tree has the last word.**
+
+- A branch is FETCHED, then diffed against its **nearest base** — of `origin/HEAD`, `dev`, `develop`,
+  `main`, `master`, the one it is fewest commits ahead of. Measured: a feature branch 10 commits ahead
+  of `dev` shared no history at all with `main`; "diff against main" would have been nonsense.
+- The model sees the topic, the branch's commit subjects, a histogram of the directories the diff
+  touched and the ~40 directories most related to the topic — **retrieved, not the tree dumped**.
+- Every proposed `domain@scope` is matched against the branch's file list (`git ls-tree`, so nothing
+  needs checking out) with the same matcher discovery seeds from (`rankByPathWords`). Seeds nothing →
+  **dropped, and the plan says so.** A whole directory named as itself (`Events@…/Events`) that the
+  branch changed less than a quarter of is dropped too — measured on the first real plan, four of six
+  proposed domains were whole shared systems holding one changed file each, and that file already
+  seeds the diff domain. The reference walk reaches what the topic calls without seeding the rest.
+- Up to three **focus angles** (camelCase categories such as `purchaseFlow`) are added to the tuned
+  `functionality, connections, gotchas`; they reach the question generator as ordinary categories.
+- Topic builds are capped by default (`--depth 2 --max-files 60`, overridable) — the doc's own lesson
+  that an uncapped walk on a cross-imported tree pulls in everything.
+
+The plan is saved (`~/.ayin-cli/indulge/plans/<id>.json`) so a reviewed plan starts unchanged with
+`--plan <id>` instead of being re-planned into something slightly different.
+
+**A started plan is a job (`jobs.ts`), and a job survives the night.** `~/.ayin-cli/indulge/jobs/<id>.json`
+holds the steps — a sparse worktree for a branch that is not checked out, the build, `--embed` — and
+the index of the first one not yet done. The runner (`ayin indulge --job <id>`, detached, logging to
+`<id>.log`) persists after every step; the steps are idempotent (the store resumes, the worktree is
+checked out by sha, embed skips what has a vector).
+
+- **Resume needs no human.** A job `running` with a dead pid — the state a power cut leaves — or
+  `queued` and due is respawned by every interactive `ayin` start, by `ayin watch`'s poll loop once a
+  minute, and by `ayin indulge --resume` (meant for an `@reboot` cron line on a box where neither of
+  the first two is guaranteed to run).
+- **One runner per job**: an exclusive `<id>.lock`; a dead holder's lock is adopted.
+- **Bounded failure**: a failing step backs off 10 min × attempt and the job stops at five. A corpus
+  locked by another indulge run (exit 3) is a wait, not a failure.
+- **The worktree is ours, never the operator's checkout**: `~/.ayin-cli/indulge/trees/<key>/<branch>`,
+  sparse with binary asset types excluded and `GIT_LFS_SKIP_SMUDGE=1` — a blobless clone then fetches
+  only what the corpus can read. The corpus is keyed by repo identity, so it serves every clone.
+- The runner and `--jobs/--resume/--stop` skip the model preflight: they coordinate, never generate.
+  Gated, the runner died before recording anything whenever the backend was still down at boot.
+
+Gate: `npm run check:indulge-topic` — hermetic (temp HOME, temp repo with a base and a feature branch,
+fake model): nearest-base selection, every drop rule, focus sanitising, the step argv, a dead-pid job
+respawned to `finished` with its sparse worktree and the operator's checkout untouched, and the lock.
 
 ## What this is not
 

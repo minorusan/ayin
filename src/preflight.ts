@@ -400,6 +400,12 @@ export async function preflight(): Promise<void> {
     // still run, so it answers with what it can rather than nothing.
     if (process.argv[2] === 'indulge'
       && process.argv.some((a) => a === '--status' || a === '--report' || a === '--search' || a === '--ask')) return;
+    // The job runner and the job listing coordinate, they never generate: the runner's BUILD child
+    // passes this gate itself, and its failure is counted and backed off (indulge/jobs.ts). Gating the
+    // runner here instead killed it before it could record anything when the backend was still down at
+    // boot — leaving the job `running` with a dead pid, respawned forever with no attempt counted.
+    if (process.argv[2] === 'indulge'
+      && process.argv.some((a) => a === '--job' || a === '--jobs' || a === '--resume' || a === '--stop' || a === '--help')) return;
 
     const state = await checkModel();
     const onboarded = isOnboarded();

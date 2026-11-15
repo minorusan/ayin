@@ -89,6 +89,27 @@ export interface IndulgeArgs {
   fromDiff?: string;
   /** Index test code too. Off by default — see discover.ts isTestFile. */
   keepTests?: boolean;
+  /** `--about "<topic>"`: plan the domains and focus from a topic (topic.ts) instead of naming them. */
+  about?: string;
+  /** `--branch <ref>`: the topic lives on this branch — fetched, diffed against its nearest base. */
+  branch?: string;
+  /** `--base <ref>`: override the base the branch is diffed against. */
+  base?: string;
+  /** Plan, print, save — build nothing. The plan id can be started later with `--plan <id>`. */
+  planOnly?: boolean;
+  /** Start the build as a detached, resumable job and return immediately. */
+  detach?: boolean;
+  /** `--plan <id>`: start a saved plan rather than planning again. */
+  planId?: string;
+  /** `--no-fetch`: plan against what the clone already holds. */
+  noFetch?: boolean;
+  /** `--no-embed`: a topic job stops after the build. */
+  noEmbed?: boolean;
+  jobs?: boolean;
+  /** Internal: `--job <id>` is the detached runner (jobs.ts). */
+  job?: string;
+  resume?: boolean;
+  stopJob?: string;
 }
 
 /** The domain a `--from-diff` build files its work under. Retrievable by name like any other. */
@@ -175,6 +196,18 @@ export function parseArgs(argv: string[]): { args: IndulgeArgs; errors: string[]
       case '--max-questions': args.maxQuestions = num(value(), 'max-questions'); break;
       case '--from-diff': args.fromDiff = value(); break;
       case '--keep-tests': args.keepTests = true; break;
+      case '--about': case '--topic': args.about = value(); break;
+      case '--branch': args.branch = value(); break;
+      case '--base': args.base = value(); break;
+      case '--plan-only': args.planOnly = true; break;
+      case '--detach': args.detach = true; break;
+      case '--plan': args.planId = value(); break;
+      case '--no-fetch': args.noFetch = true; break;
+      case '--no-embed': args.noEmbed = true; break;
+      case '--jobs': args.jobs = true; break;
+      case '--job': args.job = value(); break;
+      case '--resume': args.resume = true; break;
+      case '--stop': args.stopJob = value(); break;
       case '--jira': case '--epic': {
         const v = value().trim().toUpperCase();
         if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(v)) {
@@ -208,6 +241,15 @@ const USAGE = [
   'ayin indulge — build a per-repo corpus of answered questions (overnight job)',
   '',
   '  ayin indulge --domains "rendering,checkout" [--repoPath <path>]',
+  '  ayin indulge --about "<topic>" [--branch <ref>]   plan the domains + focus from a topic, then build',
+  '       --plan-only             print and save the plan; build nothing',
+  '       --detach                build as a detached job that resumes itself after a restart',
+  '       --plan <id>             start a saved plan instead of planning again',
+  '       --base <ref>            diff the branch against this (default: the nearest of origin/HEAD, dev, main…)',
+  '       --no-fetch · --no-embed',
+  '  ayin indulge --jobs          topic jobs and where each one is',
+  '  ayin indulge --stop <id>     stop a job after the record in flight',
+  '  ayin indulge --resume        respawn jobs a restart interrupted (for an @reboot cron line)',
   '  ayin indulge --status        what it is doing now, and how far along',
   '  ayin indulge --report        write the audit markdown and stop',
   '  ayin indulge --dry-run       discover only — file list + question estimate, spends nothing',
@@ -1080,6 +1122,49 @@ async function runJiraPass(repoPath: string, args: IndulgeArgs): Promise<number>
   }
 }
 
+/**
+ * `--about <topic>` / `--plan <id>` — the topic path. Plans (one model call) unless a saved plan is
+ * named, then either stops (`--plan-only`), detaches a job, or runs that job in the foreground. The
+ * foreground and detached paths are the SAME runner, so whatever survives one survives the other.
+ */
+async function runTopic(repoPath: string, args: IndulgeArgs): Promise<number> {
+  const { planTopic, loadPlan, renderPlan, PLANS_DIR } = await import('./topic.js');
+  const { createJob, loadJob, runJob, spawnRunner, saveJob } = await import('./jobs.js');
+  let plan;
+  if (args.planId) {
+    plan = loadPlan(args.planId);
+    if (!plan) { out(`no saved plan "${args.planId}" (or the prefix is ambiguous) in ${PLANS_DIR}`); return 2; }
+  } else {
+    try {
+      plan = await planTopic({
+        repoPath, topic: args.about ?? '', branch: args.branch, base: args.base,
+        fetch: args.noFetch !== true, onStatus: (n) => out(`  ${n}`),
+      });
+    } catch (e) {
+      out(`plan failed: ${e instanceof Error ? e.message : String(e)}`);
+      return 1;
+    }
+  }
+  out(renderPlan(plan));
+  out();
+  if (args.planOnly) {
+    out(`saved — start it with: ayin indulge --plan ${plan.id} --detach`);
+    return 0;
+  }
+  const existing = loadJob(plan.id);
+  const job = existing ?? createJob(plan, { maxDepth: args.maxDepth, maxFiles: args.maxFiles, embed: args.noEmbed !== true });
+  if (existing && (existing.state === 'failed' || existing.state === 'stopped')) {
+    existing.state = 'queued'; existing.attempts = 0; existing.nextAttemptAt = undefined; saveJob(existing);
+  }
+  if (args.detach) {
+    const pid = spawnRunner(job);
+    out(`job ${job.id} started (pid ${pid ?? '?'}) — it resumes itself after a restart`);
+    out(`  progress: ayin indulge --jobs   ·   log: ${job.log}   ·   stop: ayin indulge --stop ${job.id}`);
+    return 0;
+  }
+  return runJob(job.id);
+}
+
 export async function runIndulge(argv: string[]): Promise<number> {
   // Help first: asking for help must never be answered with "unknown flag: --help".
   if (argv.includes('--help') || argv.includes('-h')) { out(USAGE); return 0; }
@@ -1092,6 +1177,17 @@ export async function runIndulge(argv: string[]): Promise<number> {
   // Before ANY provider is resolved or budget computed — both read the env first.
   const forced = applyProviderOverride(args.provider);
 
+  if (args.job) { const { runJob } = await import('./jobs.js'); return runJob(args.job); }
+  if (args.jobs || args.resume || args.stopJob) {
+    const { listJobs, renderJobs, resumeIndulgeJobs, stopJob } = await import('./jobs.js');
+    if (args.stopJob) { out(stopJob(args.stopJob)); return 0; }
+    const resumed = resumeIndulgeJobs();
+    if (resumed.length) out(`resumed ${resumed.length} job(s): ${resumed.join(', ')}`);
+    else if (args.resume) out('nothing to resume');
+    if (args.jobs) out(renderJobs(listJobs()));
+    return 0;
+  }
+  if (args.about !== undefined || args.planId) return runTopic(repoPath, args);
   if (args.status) return printStatus(repoPath);
   if (args.search !== undefined) return searchCorpus(repoPath, args.search);
   if (forced) {

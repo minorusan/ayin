@@ -212,13 +212,22 @@ const MIN_SEEDS = 6;
 export function seedsByPathWords(
   repoPath: string, domain: string, limit: number, vendorRoots: string[] = [], scope = '', keepTests = false,
 ): string[] {
+  // The walk returns ABSOLUTE paths; a seed is repo-relative everywhere else, and an absolute one
+  // silently breaks `join(repoPath, file)` at read time.
+  const files = walkSources(repoPath, 20000, vendorRoots, keepTests).files.map((abs) => rel(repoPath, abs));
+  return rankByPathWords(files, domain, limit, scope);
+}
+
+/**
+ * The matching half of `seedsByPathWords`, over a file list the caller already has.
+ *
+ * Split out so a PLAN can be checked against a ref that is not checked out (`git ls-tree`): whether a
+ * domain will seed is the same question whether the files are on disk or only in the object store.
+ */
+export function rankByPathWords(files: string[], domain: string, limit: number, scope = ''): string[] {
   const joined = domain.toLowerCase().replace(/[^a-z0-9]/g, '');
   const words = domain.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
   if (!joined) return [];
-  // The walk returns ABSOLUTE paths; a seed is repo-relative everywhere else, and an absolute one
-  // silently breaks `join(repoPath, file)` at read time. The scope fallback below relativized; this
-  // did not, which is why it never worked when it fired.
-  const files = walkSources(repoPath, 20000, vendorRoots, keepTests).files.map((abs) => rel(repoPath, abs));
   const inScope = (f: string): boolean => !scope || f === scope || f.startsWith(`${scope}/`);
   const flat = (f: string): string => f.toLowerCase().replace(/[^a-z0-9]/g, '');
 

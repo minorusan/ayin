@@ -151,7 +151,7 @@ export const HELP: HelpEntry[] = [
   },
   {
     name: 'ayin indulge', kind: 'cli', section: 'Corpus',
-    short: 'Build the per-repo corpus overnight — see docs/INDULGE.md. --domains "<what you work on>" · --jira PROJ-42 for an epic',
+    short: 'Build the per-repo corpus overnight — see docs/INDULGE.md. --domains "<what you work on>" · --about "<topic>" [--branch <ref>] plans them for you · --jira PROJ-42 for an epic',
     tip: 'Leave `ayin indulge --domains "<your feature>"` running overnight and ayin wakes up knowing your repo.',
   },
 

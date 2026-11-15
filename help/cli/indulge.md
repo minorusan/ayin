@@ -20,6 +20,22 @@ and the date those words were written (`PROJ-43 (2026-08-14):19-19`): ticket tex
 other people, so a line number alone is a claim about a moving target. Run `--embed` afterwards to make
 them searchable.
 
+You do not have to name the domains yourself. `ayin indulge --about "<topic>" [--branch <ref>]` — or,
+from an interactive session, just "indulge on <topic>", which calls the `indulge` tool — plans them:
+the branch is fetched and diffed against its nearest base (the ancestor branch it is fewest commits
+ahead of, so a feature cut from `dev` is measured against `dev`), one model call proposes
+`domain@scope` phrases and up to three focus angles from the topic, the commit subjects and the
+directories involved, and every proposal is checked against the branch's real file list. A domain that
+would seed nothing is dropped and reported; so is a whole shared directory the branch barely touched,
+whose changed files already seed the diff domain. `--plan-only` prints and saves that plan and stops;
+`--plan <id> --detach` starts it later, unchanged.
+
+A started plan is a JOB under `~/.ayin-cli/indulge/jobs/`: a detached runner that does its steps in
+order — a sparse worktree for a branch that is not checked out (under `~/.ayin-cli`, binaries
+excluded; your checkout is never switched), the build, then `--embed` — persisting after each. A job
+whose runner died (power cut, kill) is respawned on the next `ayin` start, by `ayin watch` within a
+minute, or by `ayin indulge --resume`; a failing step backs off and stops after five attempts.
+
 ## Options
 
     --domains "<a>,<b>"      comma-separated domains to build (required for a build)
@@ -47,6 +63,16 @@ them searchable.
     --categories '["a","b"]' angles to ask about; five ship tuned, any other name still works
     --jira <EPIC-KEY>        read that epic and its tickets into the corpus's "jira" domain
     --per-ticket <n>         questions asked of each ticket (default 4)
+    --about "<topic>"        plan the domains + focus from a topic, then build (as a job)
+    --branch <ref>           the topic lives on this branch: fetched, diffed against its nearest base
+    --base <ref>             diff against this instead of the nearest base
+    --plan-only              print and save the plan, build nothing
+    --plan <id>              start a saved plan (unique id prefix is enough)
+    --detach                 start the job in the background and return
+    --no-fetch / --no-embed  plan from the clone as it is / stop after the build
+    --jobs                   list topic jobs, resuming any a restart interrupted
+    --stop <id>              stop a job after the record in flight
+    --resume                 respawn interrupted jobs and exit (for an @reboot cron line)
 
 `ayin indulge --update` refreshes a corpus that has gone out of date instead of rebuilding it. It is
 deterministic first: every chunk records the git blob sha of each file it cited, so comparing those
@@ -69,3 +95,6 @@ against a dirty tree describes a moment, not the code.
     ayin indulge --search "how does the reward service pick a winner"
     ayin indulge --import --server <host>:<port>
     ayin indulge --jira PROJ-42 --per-ticket 6
+    ayin indulge --about "the checkout popup and its analytics" --branch feature/checkout/main --plan-only
+    ayin indulge --plan 20261115T1039 --detach
+    ayin indulge --jobs

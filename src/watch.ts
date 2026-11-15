@@ -1296,6 +1296,7 @@ export async function runWatch(args: string[]): Promise<void> {
   let lastHookHealAt = Date.now();
   let lastWorktreeAt = 0; // 0 → first working-tree pass runs shortly after boot, then every 10 min
   let lastWeaveAt = 0;    // same: the first weave check happens shortly after boot
+  let lastIndulgeResumeAt = 0; // topic corpus jobs a restart interrupted (indulge/jobs.ts), once a minute
 
   // Backlog first — anything committed while we were down (or in flight at the power cut).
   await processBacklog(retryState);
@@ -1314,6 +1315,14 @@ export async function runWatch(args: string[]): Promise<void> {
   // Poll loop. Serialized: one pass at a time, one review at a time (one door to the LLM).
   for (;;) {
     await new Promise(r => setTimeout(r, POLL_MS));
+    if (Date.now() - lastIndulgeResumeAt >= 60_000) {
+      lastIndulgeResumeAt = Date.now();
+      try {
+        const { resumeIndulgeJobs } = await import('./indulge/jobs.js');
+        const resumed = resumeIndulgeJobs();
+        if (resumed.length) out(`resumed indulge job(s): ${resumed.join(', ')}`);
+      } catch { /* never let a resume problem stop the review loop */ }
+    }
     try {
       if (Date.now() - lastHookHealAt >= HOOK_SELF_HEAL_MS) {
         lastHookHealAt = Date.now();

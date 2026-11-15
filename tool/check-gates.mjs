@@ -2832,6 +2832,26 @@ console.log('\nmarkdown rendering (dialog body / QA cards)');
   ok(joined.includes('• ') && !/^\s*\*/m.test(joined), 'bullets are converted, no raw leading * survives');
   ok(!joined.includes('`.ino`'), 'inline code backticks are converted, not left literal');
   ok(!/\{bold\}[^{]*\{bold\}/.test(joined), 'no doubled/corrupted tags from wrapping already-tagged text');
+
+  // Fenced code in the TRANSCRIPT — which renders through this same function. wrapPlain splits on
+  // whitespace, so code that went through it lost every indent and reflowed like prose.
+  const visible = (l) => l.replace(/\{[^}]*\}/g, (t) => (t === '{open}' ? '{' : t === '{close}' ? '}' : ''));
+  const code = md.renderMarkdownWrapped('Here:\n```ts\nfunction f() {\n    return 1;\n}\n```\nand **after**.', 40, wrapPlain);
+  const codeText = code.map(visible);
+  ok(codeText.some((l) => l.includes('┌─ ts ')), 'a fence becomes a framed block labelled with its language');
+  ok(!codeText.some((l) => l.includes('```')), 'no raw fence line survives');
+  ok(codeText.some((l) => /│ {5}return 1;$/.test(l)), 'code indentation is preserved, not collapsed by the word-wrapper', codeText.find((l) => l.includes('return')));
+  ok(code.some((l) => l.includes('{open}')) && codeText.some((l) => l.endsWith('function f() {')), 'braces in code are escaped, never read as blessed tags');
+  ok(code.join('\n').includes('{bold}after{/bold}'), 'prose after a closed block is formatted again');
+  const longLine = `const x = ${'a'.repeat(120)};`;
+  const long = md.renderMarkdownWrapped(`\`\`\`\n${longLine}\n\`\`\``, 40, wrapPlain).map(visible);
+  ok(long.filter((l) => l.includes('│')).every((l) => l.length <= 40), 'a long code line is hard-split to the width', String(Math.max(...long.map((l) => l.length))));
+  ok(long.some((l) => l.includes('│ ↪ ')), 'continuation pieces are marked as one line');
+  ok(long.filter((l) => l.includes('│')).map((l) => l.replace(/^ {2}│ (↪ )?/, '')).join('') === longLine, 'splitting loses no characters');
+  const open = md.renderMarkdownWrapped('streaming:\n```js\nlet a = 1;', 40, wrapPlain).map(visible);
+  ok(open.some((l) => l.includes('│ let a = 1;')) && open.at(-1).includes('└'), 'an unclosed fence (a reply still streaming) renders as a block');
+  const nested = md.renderMarkdownWrapped('~~~md\n```ts\nx\n```\n~~~\ndone', 40, wrapPlain).map(visible);
+  ok(nested.some((l) => l.includes('│ ```ts')) && nested.at(-1) === 'done', 'a backtick fence inside a tilde block is content; only a tilde fence closes it');
 }
 
 // ── a model whose API carries tool schemas must not be TOLD to write them in prose ──

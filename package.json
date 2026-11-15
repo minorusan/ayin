@@ -1,6 +1,6 @@
 {
   "name": "ayin",
-  "version": "1.0.407",
+  "version": "1.0.408",
   "license": "MIT",
   "description": "A small, model-agnostic terminal coding agent — an agentic loop in your shell against a self-hosted LLM (Ollama or any OpenAI-compatible endpoint).",
   "type": "module",
@@ -90,7 +90,8 @@
     "check:cpp": "node tool/check-cpp.mjs",
     "check:syntax": "node tool/check-syntax.mjs",
     "check:rules": "node tool/check-rules-review.mjs",
-    "check:wheel": "node tool/check-wheel.mjs"
+    "check:wheel": "node tool/check-wheel.mjs",
+    "check:indulge-topic": "node tool/check-indulge-topic.mjs"
   },
   "dependencies": {
     "@huggingface/tokenizers": "^0.2.0",

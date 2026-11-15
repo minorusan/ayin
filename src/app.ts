@@ -2068,6 +2068,13 @@ async function runInteractive(): Promise<void> {
   // session (or another machine) surfaces without a restart.
   startUpdateWatch();
 
+  // Topic corpus builds a restart interrupted are respawned here — every interactive start is a resume
+  // point, so a power cut mid-build costs nothing once anyone opens ayin again. See indulge/jobs.ts.
+  void import('./indulge/jobs.js').then(({ resumeIndulgeJobs }) => {
+    const resumed = resumeIndulgeJobs();
+    if (resumed.length) addMessage('system', `Resumed ${resumed.length} interrupted indulge job(s): ${resumed.join(', ')} — \`ayin indulge --jobs\``);
+  }).catch(() => {});
+
   try {
     await connect();
     log('INFO', 'connected');

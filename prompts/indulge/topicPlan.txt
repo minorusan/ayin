@@ -1,0 +1,20 @@
+Plan a code-knowledge corpus about one topic in this repository.
+
+Topic: {{TOPIC}}
+Branch: {{BRANCH}}
+
+Commits on the branch:
+{{COMMITS}}
+
+Directories the branch changed (source files):
+{{CHANGED}}
+
+Directories relevant to the topic (source file counts):
+{{TREE}}
+
+Domains: 1 to {{MAX_DOMAINS}} parts of the code that ARE the topic. A domain's name is matched against file PATHS, so name it with the words the tree uses — a folder or class name like "Checkout" or "RewardService", not a sentence. Scope it to the listed directory that owns it. Discovery follows references from these domains into every shared system they call, so a shared system (popups, payments, analytics, networking) is a domain only where the topic has its own code inside it — then name that code, e.g. "CheckoutPopup@ui/popups", never the whole system "Popups@ui/popups".
+
+Focus: up to {{MAX_FOCUS}} camelCase question angles specific to this topic that a developer needs answered, e.g. "purchaseFlow". Generic angles (functionality, connections, gotchas) are already covered.
+
+Reply with JSON only:
+{"domains":[{"name":"...","scope":"dir/from/the/listing","why":"one line"}],"focus":["..."]}
