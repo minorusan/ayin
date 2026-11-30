@@ -3961,8 +3961,18 @@ the fragment as the whole and reasons confidently from it. So every bound is sta
   that renderer is gone (see `arduino_diagram` below), and this file kept only the deterministic and
   grounded halves every wiring consumer needs:
   - **`findSketches`/`isArduinoProject`** walk the tree for `.ino`/`.pde` files or a `platformio.ini`/
-    `sketch.yaml` marker (bounded depth, skips `node_modules`/`.git`/`dist`/`.pio`) — project-wide, unlike
-    `qa/probes.ts`'s `probeArduinoProject`, which only looks at a turn's *changed* files.
+    `sketch.yaml` marker (breadth-first, bounded depth **and** a 5,000-directory read budget — a folder
+    of many files is one read; breadth-first so a deep sibling tree cannot spend the budget before a
+    shallow sketch is seen — Dirent types rather than a
+    stat per file, skips `node_modules`/`.git`/`dist`/`.pio` and every dot directory, follows symlinked
+    directories with one stat per link, returns sketches in path order, and logs
+    `find_sketches_truncated` when the budget runs out) — project-wide, unlike `qa/probes.ts`'s `probeArduinoProject`, which only
+    looks at a turn's *changed* files. `tools.ts#projectKinds` calls `isArduinoProject(root, 2)`: it
+    runs before every session's first model call in whatever cwd ayin was started, and the deep walk
+    from a Windows home directory cost 94 s there. Visible effect: started more than one folder above a
+    sketch (`Projects/` over `Projects/Arduino/x/Blink/Blink.ino`), the session is not classed Arduino,
+    so it gets no Arduino guidance block — and, only if it is ALSO detected as Unity, no Arduino tools
+    (an unknown project keeps every tool). The Arduino tools keep the default depth of 6.
   - **`extractPinUsage`** (pure, no LLM) regexes over `pinMode`/`digitalWrite`/`digitalRead`/
     `analogWrite`/`analogRead`/`attachInterrupt`, resolving named constants (`#define`/`const int`)
     declared in the same file back to their literal pin. **`.attach(pin)` (Servo.h) is matched
