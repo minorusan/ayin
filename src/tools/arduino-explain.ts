@@ -29,7 +29,7 @@
  * means never stacking concurrent calls against the shared model gateway from one command.
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, type Dirent } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 
 
@@ -50,29 +50,61 @@ export interface Sketch {
 
 const SKIP_DIR_RE = /^(node_modules|\.git|dist|build|out|\.pio|\.vscode|\.build)$/;
 
-/** Walk the tree for `.ino`/`.pde` sketches, skipping vendor/build directories. Bounded depth — a
- *  runaway symlink loop or a vendored copy of the whole SDK must not turn this into a full-disk walk. */
-export function findSketches(root: string, maxDepth = 6): Sketch[] {
+/**
+ * Most DIRECTORIES one walk may read. Measured: a session started in a Windows home directory walked
+ * AppData, OneDrive and every repo under it — 94 s of stat/readdir before the first model call. With
+ * Dirent types the cost is one readdir per directory, so directories are what is budgeted: a folder
+ * of 20k files is one read, not 20k. A real sketch project is tens of directories.
+ */
+const WALK_DIR_BUDGET = 5_000;
+
+/** Walk the tree for `.ino`/`.pde` sketches, skipping vendor/build and dot directories. Bounded in
+ *  depth AND in directories read, so a home directory or a vendored SDK cannot become a full-disk walk.
+ *  BREADTH-FIRST, so the budget is spent on deep trees only after every shallower folder was read —
+ *  a sketch near the root cannot be starved by a deep sibling listed before it.
+ *  Dirent types, never a stat per file; symlinked directories ARE followed (one stat per link).
+ *  Results are in path order. Hitting the budget logs `find_sketches_truncated`. */
+export function findSketches(root: string, maxDepth = 6, dirBudget = WALK_DIR_BUDGET): Sketch[] {
   const found: Sketch[] = [];
-  const walk = (dir: string, depth: number): void => {
-    if (depth > maxDepth) return;
-    let entries: string[];
-    try { entries = readdirSync(dir); } catch { return; }
-    for (const entry of entries) {
-      if (SKIP_DIR_RE.test(entry)) continue;
-      const full = join(dir, entry);
-      let st: ReturnType<typeof statSync>;
-      try { st = statSync(full); } catch { continue; }
-      if (st.isDirectory()) { walk(full, depth + 1); continue; }
-      if (/\.(ino|pde)$/i.test(entry)) found.push({ path: full, dir, baseName: basename(entry, extname(entry)) });
+  let budget = dirBudget;
+  let level = [root];
+  for (let depth = 0; depth <= maxDepth && level.length && budget > 0; depth++) {
+    const next: string[] = [];
+    for (const dir of level) {
+      if (budget <= 0) break;
+      let entries: Dirent[];
+      try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      budget--;
+      for (const e of entries) {
+        if (SKIP_DIR_RE.test(e.name) || e.name.startsWith('.')) continue;
+        const full = join(dir, e.name);
+        // A symlinked/junctioned folder is followed (stat only for links, not per file); the depth and
+        // directory budgets are what stop a link loop.
+        let isDir = e.isDirectory();
+        if (!isDir && e.isSymbolicLink()) { try { isDir = statSync(full).isDirectory(); } catch { /* dangling */ } }
+        if (isDir) { next.push(full); continue; }
+        if (/\.(ino|pde)$/i.test(e.name)) found.push({ path: full, dir, baseName: basename(e.name, extname(e.name)) });
+      }
     }
-  };
-  walk(root, 0);
-  return found;
+    level = next;
+  }
+  if (budget <= 0 && level.length) {
+    // Not silent: a truncated walk reads as "no sketch" to every caller. Outside a tool runtime
+    // (bench scripts, prompt assembly before tools load) there is no logger, and that is fine.
+    try { toolLog().warn('find_sketches_truncated', { root, dirBudget: String(dirBudget) }); } catch { /* no runtime */ }
+  }
+  // Path order, not walk order: the old depth-first walk returned (on NTFS) path order, and callers
+  // take `sketches[0]`. Sorting keeps that, and makes it the same on every filesystem.
+  return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
-export function isArduinoProject(root: string): boolean {
-  return existsSync(join(root, 'platformio.ini')) || existsSync(join(root, 'sketch.yaml')) || findSketches(root).length > 0;
+/**
+ * `maxDepth` is the caller's cost decision. Prompt assembly (`tools.ts#projectKinds`) runs this
+ * before EVERY session's first model call and passes 2 — root, `<sketch>/<sketch>.ino`, one folder
+ * above that. The Arduino tools themselves keep the deep default.
+ */
+export function isArduinoProject(root: string, maxDepth = 6): boolean {
+  return existsSync(join(root, 'platformio.ini')) || existsSync(join(root, 'sketch.yaml')) || findSketches(root, maxDepth).length > 0;
 }
 
 export function readReadme(root: string): string | null {

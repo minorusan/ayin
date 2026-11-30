@@ -2542,6 +2542,52 @@ console.log('\narduino-explain pipeline (no LLM)');
   const sketches = ae.findSketches(projDir);
   ok(sketches.length === 1 && sketches[0].baseName === 'BlinkAndBeep', 'finds exactly the one real sketch, skipping node_modules', JSON.stringify(sketches.map((s) => s.baseName)));
 
+  // The walk is bounded (projectKinds runs it before every session's first model call — 94 s from a
+  // Windows home directory once). Each bound is a behaviour, so each gets an assertion.
+  {
+    const w = join(TMP, 'sketch-walk');
+    mkdirSync(join(w, 'a', 'b', 'Deep'), { recursive: true });
+    writeFileSync(join(w, 'a', 'b', 'Deep', 'Deep.ino'), 'void setup(){}\nvoid loop(){}\n');
+    ok(!ae.isArduinoProject(w, 2), 'depth 2 (prompt assembly) does not see a sketch at depth 3');
+    ok(ae.isArduinoProject(w), 'the default depth still does');
+    const d = join(TMP, 'sketch-dot');
+    mkdirSync(join(d, '.cache', 'Hidden'), { recursive: true });
+    writeFileSync(join(d, '.cache', 'Hidden', 'Hidden.ino'), 'void setup(){}\nvoid loop(){}\n');
+    ok(ae.findSketches(d).length === 0, 'a sketch under a dot directory is skipped');
+    // A symlinked/junctioned folder is followed, as the stat-per-entry walk did. 'junction' needs no
+    // admin rights on Windows and is ignored (plain dir symlink) elsewhere.
+    {
+      const { symlinkSync } = await import('node:fs');
+      const real = join(TMP, 'sketch-real'), via = join(TMP, 'sketch-via');
+      mkdirSync(join(real, 'Linked'), { recursive: true });
+      writeFileSync(join(real, 'Linked', 'Linked.ino'), 'void setup(){}\nvoid loop(){}\n');
+      mkdirSync(via, { recursive: true });
+      symlinkSync(real, join(via, 'link'), 'junction');
+      ok(ae.findSketches(via).length === 1, 'a sketch behind a symlinked folder is found');
+    }
+    // Path order, whatever the walk order: callers take sketches[0].
+    {
+      const o = join(TMP, 'sketch-order');
+      for (const p of [['b', 'Zed'], ['a', 'x', 'y', 'Alpha']]) {
+        mkdirSync(join(o, ...p), { recursive: true });
+        writeFileSync(join(o, ...p, `${p[p.length - 1]}.ino`), 'void setup(){}\nvoid loop(){}\n');
+      }
+      ok(ae.findSketches(o)[0]?.baseName === 'Alpha', 'sketches come back in path order — a deeper a/… sorts before a shallower b/…');
+    }
+    // Breadth-first + a DIRECTORY budget: a deep sibling listed FIRST must not hide a shallow sketch,
+    // and a folder of many files is one read. Budget 10 here (root + 2 + 7 at depth 2) stands in for the real 5,000.
+    const b = join(TMP, 'sketch-budget');
+    for (let i = 0; i < 6; i++) mkdirSync(join(b, 'aaa-deep', `d${i}`, 'e', 'f'), { recursive: true });
+    mkdirSync(join(b, 'zzz', 'Blink'), { recursive: true });
+    for (let i = 0; i < 300; i++) writeFileSync(join(b, 'zzz', `f${i}.txt`), '');
+    writeFileSync(join(b, 'zzz', 'Blink', 'Blink.ino'), 'void setup(){}\nvoid loop(){}\n');
+    ok(ae.findSketches(b, 6, 10).length === 1, 'a deep earlier sibling does not spend the budget before a shallow sketch is read');
+    mkdirSync(join(b, 'aaa-deep', 'd5', 'e', 'f', 'Lost'), { recursive: true });
+    writeFileSync(join(b, 'aaa-deep', 'd5', 'e', 'f', 'Lost', 'Lost.ino'), 'void setup(){}\nvoid loop(){}\n');
+    ok(ae.findSketches(b, 6, 10).length === 1, 'once the directory budget is spent the walk stops — a sketch beyond it is not found');
+    ok(ae.findSketches(b).length === 2, 'with the real budget both are found');
+  }
+
   const pins = ae.extractPinUsage(sketchSrc);
   const byRaw = Object.fromEntries(pins.map((p) => [p.raw, p]));
   ok(byRaw['LED_PIN']?.resolved === '13', 'a #const-declared pin resolves to its literal value', byRaw['LED_PIN']?.resolved);

@@ -266,7 +266,8 @@ function projectKinds(): Set<string> {
     if (isUnityProject(root)) kinds.add('unity');
   } catch { /* an unreadable cwd is "no idea", which offers everything */ }
   try {
-    if (isArduinoProject(root)) kinds.add('arduino');
+    // Shallow: this runs before the first model call of every session, in whatever cwd it was started.
+    if (isArduinoProject(root, 2)) kinds.add('arduino');
   } catch { /* same */ }
   return kinds;
 }
