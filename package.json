@@ -28,6 +28,8 @@
     "check:background": "node tool/check-background.mjs",
     "check:explore": "node tool/check-explore.mjs",
     "check:watch": "node tool/check-watch.mjs",
+    "replay:record": "node tool/check-agent-replay.mjs record base",
+    "check:replay": "node tool/check-agent-replay.mjs check base",
     "check:indulge": "node tool/check-indulge.mjs",
     "check:modes": "node tool/check-modes.mjs",
     "check:bang": "node tool/check-bang.mjs",

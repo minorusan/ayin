@@ -106,7 +106,11 @@ console.log('\na documented call inside a parameter value is text, not a call');
 console.log("\nnative mode does not write tool-call syntax into the transcript");
 {
   const { readFileSync } = await import("node:fs");
-  const agent = readFileSync(new URL("../src/agent.ts", import.meta.url).pathname, "utf-8");
+  const { fileURLToPath: f2p } = await import("node:url");
+  const { readdirSync: rd } = await import("node:fs");
+  const agentDir = f2p(new URL("../src/agent/", import.meta.url));
+  const agent = [f2p(new URL("../src/agent.ts", import.meta.url)), ...((await import("node:fs")).existsSync(agentDir) ? rd(agentDir) : []).filter((f) => f.endsWith(".ts")).sort().map((f) => agentDir + f)]
+    .map((p) => readFileSync(p, "utf-8")).join("\n");
   ok(/const nativeMode = toolMode\(\) === .native.;/.test(agent), "the loop asks which mode it is in");
   // The assistant turn must carry ONLY what the model said. Two shapes were tried in one evening and
   // both were imitated back: ayin XML (<function>bash>) and a neutral [called read_file(...)] line,

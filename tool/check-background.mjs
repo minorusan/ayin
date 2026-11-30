@@ -13,7 +13,7 @@
  * real gateway, and the lane is read from inside a tool that is genuinely mid-flight.
  */
 
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,8 +26,8 @@ const ok = (cond, label, extra = '') => {
   if (!cond) fails++;
 };
 
-const runs = await import(join(ROOT, 'dist/runs.js'));
-const bg = await import(join(ROOT, 'dist/background.js'));
+const runs = await import(pathToFileURL(join(ROOT, 'dist/runs.js')).href);
+const bg = await import(pathToFileURL(join(ROOT, 'dist/background.js')).href);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -155,7 +155,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 {
   const { mkdtempSync, writeFileSync, statSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
-  const probes = await import(join(ROOT, 'dist/qa/probes.js'));
+  const probes = await import(pathToFileURL(join(ROOT, 'dist/qa/probes.js')).href);
 
   const dir = mkdtempSync(join(tmpdir(), 'ayin-apiprobe-'));
   const file = (name, body) => {
@@ -202,7 +202,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 {
   const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
-  const reg = await import(join(ROOT, 'dist/executors/registry.js'));
+  const reg = await import(pathToFileURL(join(ROOT, 'dist/executors/registry.js')).href);
 
   const dir = mkdtempSync(join(tmpdir(), 'ayin-nodeqa-'));
   const ctx = { root: dir, type: 'node', evidence: 'package.json' };

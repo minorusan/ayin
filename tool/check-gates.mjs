@@ -36,6 +36,14 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = join(HERE, '..');
 const DIST = join(REPO, 'dist');
+import * as AGENT_FS from 'node:fs';
+/** The agent loop's SOURCE — `src/agent.ts` plus every module of `src/agent/`, which it was split into. */
+function agentSources(root) {
+  const dir = join(root, 'src', 'agent');
+  const { readdirSync: rdAgent } = AGENT_FS;
+  return [join(root, 'src', 'agent.ts'), ...(AGENT_FS.existsSync(dir) ? rdAgent(dir) : []).filter((f) => f.endsWith('.ts')).sort().map((f) => join(dir, f))]
+    .map((p) => readFileSync(p, 'utf-8')).join('\n');
+}
 const TMP = mkdtempSync(join(tmpdir(), 'ayin-gates-'));
 // A port high in the ephemeral-ish range, unlikely to collide with anything a dev is running.
 const PORT = 45231;
@@ -94,7 +102,7 @@ ok(reads.every((r) => r.serveCached), 'and every one of them is served, not run'
  * this file already uses for the retry guard: the loop must look the artifact up, must fall through to a
  * real run when there is none, and must still record the call.
  */
-const agentSrc = readFileSync(join(DIST, '..', 'src', 'agent.ts'), 'utf-8');
+const agentSrc = agentSources(REPO);
 const servedAt = agentSrc.indexOf('if (guard.serveCached)');
 ok(servedAt > 0, 'the agent loop acts on serveCached');
 const servedBlock = agentSrc.slice(servedAt, servedAt + 1400);
@@ -611,7 +619,7 @@ console.log('\nsubagents');
   // had done the job correctly.
   // NOTHING is backgrounded by a clock any more — `runs.ts` replaced the race entirely, so the
   // subagent-specific exemption that used to live here has no race left to be exempt from.
-  const agentSrc2 = readFileSync(join(REPO, 'src/agent.ts'), 'utf-8');
+  const agentSrc2 = agentSources(REPO);
   ok(!/BACKGROUND_TIMEOUT/.test(agentSrc2), 'the loop has no background timeout at all');
   ok(/startRun\(/.test(agentSrc2), 'every tool call goes through the run registry — the one door');
 
@@ -889,7 +897,7 @@ console.log('\nfinish() is the only exit, and it carries the answer');
   const diagnosed = await fin.tool.execute({ summary: 'not fixing this', cause: 'models.py prepare_content_length sets the header unconditionally' });
   ok(/Cause: models\.py/.test(diagnosed), 'a diagnosis-only finish is a first-class answer, not a failure', diagnosed.split('\n').pop());
 
-  const agentSrc = readFileSync(join(DIST, '..', 'src', 'agent.ts'), 'utf-8');
+  const agentSrc = agentSources(REPO);
   ok(/name === 'finish'[\s\S]{0,400}?qaChangedFiles\(\)/.test(agentSrc),
     'the loop composes the answer from the turn evidence, which the tool layer may not reach');
   ok(/touchedAnythingThisTurn\(\) && !stopAwaitingOperator\(\)[\s\S]{0,300}?workingRetries\+\+/.test(agentSrc),
@@ -1060,11 +1068,11 @@ console.log('\nthe $ marker: a finished reply says so, and the harness verifies 
   const sys = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'system.txt'), 'utf-8');
   ok(/^A TASK ENDS ONLY WHEN YOU CALL THE finish TOOL/.test(sys),
     'the rule is the FIRST thing in the system prompt — position is load-bearing, the middle gets skimmed');
-  const ag = readFileSync(join(DIST, '..', 'src', 'agent.ts'), 'utf-8');
+  const ag = agentSources(REPO);
   // The marker is gone: termination is a finish() call, not a formatting convention the model may ignore.
   ok(!/MAX_WORKING_RETRIES/.test(ag),
     'discards are UNCAPPED — the turn ends at finish(), and a cap is the old bug wearing a new number');
-  ok(/if \(hasToolCalls\) \{ consecutiveText = 0; workingRetries = 0; \}/.test(ag),
+  ok(/if \(hasToolCalls\) \{ turn\.consecutiveText = 0; turn\.workingRetries = 0; \}/.test(ag),
     '…and any tool call resets it, so a model that IS advancing is never cut off');
   ok(/name === 'finish'/.test(ag), 'finish() is what ends a turn');
 }
@@ -1227,7 +1235,7 @@ console.log('\nentangle: the design is enforced, in every language, or not at al
   ok(ent.stopAwaitingOperator() === true, 'a blocked write raises it, so the nudges stand down');
   ent.clearStop();
   ok(ent.stopAwaitingOperator() === false, 'and the operator seeing it clears it');
-  const agSrc = readFileSync(join(DIST, '..', 'src', 'agent.ts'), 'utf-8');
+  const agSrc = agentSources(REPO);
   ok(/stopAwaitingOperator\(\) \? \[\] : gateAdoption\(\)/.test(agSrc),
     'the adoption nudge yields to a pending stop');
   ok(/touchedAnythingThisTurn\(\) && !stopAwaitingOperator\(\)/.test(agSrc),
@@ -1672,8 +1680,14 @@ const readKeys = new Set();
 const srcDir = join(DIST, '..', 'src');
 // Whole LINES, so comment lines can be dropped — a prose mention of getConfigString('x') in a doc
 // block is not a config read, and counting it makes the gate fail on its own documentation.
-for (const line of execFileSync('grep', ['-rh', "getConfig\\(String\\|Number\\)('", srcDir], { encoding: 'utf-8' })
-  .split('\n')) {
+// Read in-process, not through `grep`: on Windows the MSYS grep re-parses its command line and eats
+// the `'` in the pattern, so it matched nothing, exited 1, and the throw killed every gate below.
+const { readdirSync: rdConfig } = await import('node:fs');
+const configScanLines = rdConfig(srcDir, { recursive: true })
+  .filter((f) => String(f).endsWith('.ts'))
+  .flatMap((f) => readFileSync(join(srcDir, String(f)), 'utf-8').split('\n'))
+  .filter((l) => /getConfig(?:String|Number)\('/.test(l));
+for (const line of configScanLines) {
   const t = line.trim();
   if (!t || t.startsWith('*') || t.startsWith('//') || t.startsWith('/*')) continue;
   for (const m of line.matchAll(/getConfig(?:String|Number)\('([^']*)'\)/g)) readKeys.add(m[1]);
@@ -1686,7 +1700,7 @@ ok(/replace\(\/-\(\[a-z\]\)\/g/.test(idxSrc),
   '/set converts kebab-case to camelCase generally, not via a map that forgets new keys');
 
 console.log('\nthe full view replaces the judge');
-const src = readFileSync(join(DIST, '..', 'src', 'agent.ts'), 'utf-8');
+const src = agentSources(REPO);
 const code = src.split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
 ok(!/judgeProgress|callJudge|MAX_JUDGE_EXTENSIONS/.test(code), 'no progress judge, no extension budget, no forced wrap-up');
 ok(!/do not continue exploring|out of investigation budget/i.test(code), 'no directive ends the investigation — only the round cap does');
@@ -1977,7 +1991,7 @@ ok(presenter.shouldRunPresenterThisTurn() === true, '/presentthis forces exactly
  * foreground toward the panel background, so structure survives and emphasis does not.
  */
 {
-  const agentSrc = readFileSync(join(REPO, 'src/agent.ts'), 'utf-8');
+  const agentSrc = agentSources(REPO);
   const at = agentSrc.indexOf('original reply, shown for testing');
   ok(at > 0, 'the comparison copy of the raw reply is still shown while Presenter is new');
   // The call that renders it, found from the caption rather than by line number.
@@ -2867,7 +2881,7 @@ console.log('\nmarkdown rendering (dialog body / QA cards)');
   ok(/declareTools\?: boolean/.test(mgr), 'the option is part of the contract, not a private flag');
 
   // The AGENT loop must still get them — this is the one caller that genuinely needs tools.
-  const agent = readFileSync(join(REPO, 'src/agent.ts'), 'utf-8');
+  const agent = agentSources(REPO);
   ok(!/declareTools:\s*false/.test(agent),
     'the agent loop still declares tools — it is the one caller that is actually calling them');
 }
@@ -2957,7 +2971,7 @@ console.log('\nmarkdown rendering (dialog body / QA cards)');
     ok(/const toolDefs = modelTools\(\)/.test(reg), '…and so does the prompt catalogue');
 
     // Refusing must be honest: the tool exists, it is simply not the agent's.
-    const agent = readFileSync(join(DIST, '..', 'src', 'agent.ts'), 'utf-8');
+    const agent = agentSources(REPO);
     ok(/if \(tool\?\.slashOnly\)/.test(agent), 'a slash-only call is refused explicitly');
     ok(/is not available to you — it is an operator command/.test(agent),
       '…and says WHO can run it, rather than claiming the tool does not exist');
@@ -2996,7 +3010,7 @@ console.log('\nmarkdown rendering (dialog body / QA cards)');
      * revert its own edit, leaving a modified asset and no report. Pinned here so the guard and its
      * recovery cannot drift apart a fourth time.
      */
-    const ag = readFileSync(join(DIST, '..', 'src', 'agent.ts'), 'utf-8');
+    const ag = agentSources(REPO);
     ok(/if \(deniedWithoutAsking\(\)\) \{[\s\S]{0,1200}?continue roundLoop;/.test(ag),
       'and the agent RECOVERS from every one of them, rather than ending the turn on a question nobody was asked');
     ok(!/if \(HEADLESS\) \{[\s\S]{0,400}?tool_denied_headless_continue/.test(ag),
@@ -3034,7 +3048,7 @@ console.log('\nmarkdown rendering (dialog body / QA cards)');
   // overflow of a 32k one, and the operator swaps presets under a running session. Being wrong upward
   // is not a worse answer — it is a failed call, or a silently truncated prompt whose missing part is
   // the oldest and most load-bearing history.
-  const winSrc = readFileSync(join(DIST, '..', 'src', 'agent.ts'), 'utf-8');
+  const winSrc = agentSources(REPO);
   ok(/function trimToContext\(/.test(winSrc),
     'the assembled prompt is trimmed to the context of the model actually loaded');
   ok(/activeContextTokens\(\) \|\| CONSERVATIVE_CONTEXT/.test(winSrc),
@@ -3170,7 +3184,7 @@ console.log('\nedit truth');
 
   // The wiring, which no unit can see: the ledger must be fed only where edits happen, the QA gate
   // must stop counting a FAILED edit as a changed file, and the guard must be able to fire only once.
-  const agentSrc = readFileSync(join(REPO, 'src/agent.ts'), 'utf-8');
+  const agentSrc = agentSources(REPO);
   ok(/if \(noteEditAttempt\(name, params\.path, result\)\) \{ qaNoteTouched\(params\.path\); noteTreeWrite\(params\.path\); \}/.test(agentSrc),
     'a file is marked CHANGED only when its edit actually landed — both ledgers, behind the same guard');
   ok(/unwrittenClaimNudges < 1/.test(agentSrc),
@@ -3349,7 +3363,7 @@ console.log('\nglimmer dialect (ATEM)');
     'glm: a CUT-OFF call is reported truncated and never parsed into a runnable call');
   ok(d.truncated(documented) === false, 'glm: a complete call is not mistaken for a truncated one');
 
-  const agentSrc = readFileSync(join(REPO, 'src/agent.ts'), 'utf-8');
+  const agentSrc = agentSources(REPO);
   ok(/replyTruncated\(response\)/.test(agentSrc),
     'glm: and the agent CHECKS it — a truncated call is otherwise indistinguishable from a final answer');
 }

@@ -1,0 +1,167 @@
+/**
+ * THE ONE EXIT — `finish()` called and run. Before it is honoured: an empty-handed exit owes an account,
+ * the skeptic pass may hold it for a proof attempt, and the diff is shown once at the door.
+ */
+
+import { writeFileSync } from 'node:fs';
+import { renderToolResult } from '../llm/manager.js';
+import { pushMessage } from '../summary.js';
+import { addMessage } from '../ui.js';
+import { log } from '../log.js';
+import { skepticInjection, inSkepticPass, closeSkepticPass } from '../skeptic-pass.js';
+import { st } from './state.js';
+import { reportPath, writeHandoff } from './endings.js';
+import { treeDiff, treeChangedFiles } from './tree.js';
+import { Flow, RoundCtx, TurnState, PASS_ROUNDS_WHEN_UNBOUNDED, DIFF_REVIEW_MAX_CHARS } from './turn-state.js';
+import { pushToWindow } from './window.js';
+
+/** Honour `finish()`, or hold it for one more round and say why. */
+export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<string, string>, result: string): Promise<Flow> {
+  const { maxRounds } = c;
+  const round = turn.round;
+  const changedOrNull = treeChangedFiles();
+  /**
+   * NULL MEANS UNREADABLE, AND UNREADABLE IS NOT EMPTY.
+   *
+   * Every branch below asks "did this turn change anything". With no repository the honest answer
+   * is "cannot say", and each branch says so in its own way rather than taking the empty one.
+   */
+  const treeUnreadable = changedOrNull === null;
+  const changed = changedOrNull ?? [];
+  /**
+   * THE EXIT IS GATED ON A PROOF ATTEMPT — once per turn. See `skeptic-pass.ts`.
+   *
+   * The judge already asks "are you done?" every few calls and it does not work: that question
+   * invites yes. This asks for an observation, which is an action and either happens or does not.
+   * When it opens, `finish` is NOT honoured — the loop continues with the injection in the window
+   * and full tools, so the model can build, render, run, and `look` at the result.
+   */
+  /**
+   * A TURN THAT CHANGED NOTHING STILL OWES AN ACCOUNT.
+   *
+   * Zero edits is a legitimate outcome — the operator's bar is "find the cause reliably", and an
+   * agent that reports a cause and declines to guess has done the job. What is NOT acceptable is
+   * leaving without saying anything, which is what happened six of six times: the last words were
+   * an intention and the patch was empty.
+   *
+   * So the empty-handed exit is allowed but not silent. If `finish()` arrives with no files
+   * changed and no `cause`, it is held ONCE for the account, then honoured whatever comes back —
+   * this asks a question, it does not gate the door. The report is written beside the run so it
+   * survives the container.
+   */
+  if (!st.noEditReportAsked && !treeUnreadable && changed.length === 0 && !/\S/.test(String(params.cause ?? ''))) {
+    st.noEditReportAsked = true;
+    log('INFO', 'no_edit_report_requested', { round: String(round) });
+    pushToWindow('user', renderToolResult(
+      'Nothing was changed this turn, so before you go: leave the account. What did you actually '
+      + 'find — the file, the function, the mechanism? What would the fix be? And why are you not '
+      + 'making it: is it unclear, unverifiable here, or out of scope? Call finish() again with that '
+      + 'as the cause. This is the last thing asked of you; whatever you say next is accepted.'));
+    return 'continue';
+  }
+
+  if (!inSkepticPass()) {
+    const inj = skepticInjection({
+      changedFiles: changed.filter((f) => f.path).map((f) => f.path),
+      provenSinceEdit: st.succeededAtRound > st.mutatedAtRound,
+      isDiagnosisOnly: !treeUnreadable && changed.length === 0,
+      roundsLeft: Number.isFinite(maxRounds) ? maxRounds - round : PASS_ROUNDS_WHEN_UNBOUNDED,
+    });
+    if (inj) {
+      pushToWindow('user', inj);
+      pushMessage('assistant', '[tool: finish(...) — held for verification]');
+      return 'continue';
+    }
+  } else {
+    closeSkepticPass();
+  }
+  /**
+   * THE DIFF, ONCE, AT THE DOOR — the last thing before the turn ends.
+   *
+   * A CONFIRMATION, NOT A LICENCE TO ACT. The first finish does not finish: it prints the
+   * accumulated diff with a fixed checklist and increments a stage counter. The model sees the
+   * complete set of changes it is about to hand over exactly once, at the only moment it is
+   * certain to be paying attention — the moment it is trying to leave.
+   *
+   * WHY THIS AND NOT MORE SKEPTIC. The skeptic pass grants a reserve of ROUNDS and invites the
+   * model to go make an observation. That is right when an edit has just landed and the question
+   * is whether it works. It is wrong here, because a licence to act is what the failure mode
+   * abuses: one run answered it by running one verification command 28 times. This is
+   * not a licence. It is one message, it recurses never — `diffReviewShown` only ever goes true —
+   * and the next `finish()` is honoured whatever the model says.
+   *
+   * Only when something changed. An empty-handed exit has its own account above, and showing an
+   * empty diff would be a round spent proving there is nothing to look at.
+   */
+  if (!st.diffReviewShown && changed.length > 0) {
+    st.diffReviewShown = true;
+    /**
+     * THE DIFF MUST BE WHAT SHIPS, AND `git diff` IS NOT.
+     *
+     * `git diff` shows tracked modifications only. Anything the turn CREATED — a reproduction
+     * script, a rendered figure, a scratch .rst — is untracked and therefore invisible to it. So
+     * the model was handed a checklist saying "no scratch or reproduction script is left in the
+     * tree" beside a diff in which its scratch files did not appear, and confirmed honestly
+     * against what it had been shown.
+     *
+     * Measured over one long sweep: half the handovers carried files the author never saw —
+     * most of them named like tests, which the receiving project then collects and runs, and
+     * some of them images, which make a patch impossible to apply at all.
+     *
+     * `--intent-to-add` stages the existence of untracked files without their content, so one
+     * ordinary diff covers both kinds. It touches the index only; the working tree is untouched.
+     */
+    const full = treeDiff() ?? '';
+    const clipped = full.length > DIFF_REVIEW_MAX_CHARS
+      ? `${full.slice(0, DIFF_REVIEW_MAX_CHARS)}\n… [diff clipped; ${full.length - DIFF_REVIEW_MAX_CHARS} more characters]`
+      : full;
+    log('INFO', 'diff_review_shown', { round: String(round), files: String(changed.length), chars: String(full.length) });
+    pushToWindow('user', renderToolResult(
+      `Before you finish — everything you are about to hand over:\n\n<diff>\n${clipped || '(git reports no diff)'}\n</diff>\n\n`
+      + `Check it, then call finish() again to confirm:\n`
+      + `1. Every hunk above is one you meant to make. Anything you do not recognise, revert.\n`
+      + `2. No TEST file is modified. If one is, revert it.\n`
+      + `3. No scratch or reproduction script is left in the tree.\n\n`
+      + `You are asked this once. The next finish() ends the turn whatever you say — do not re-run `
+      + `tests, and do not verify anything again.`));
+    pushMessage('assistant', '[tool: finish(...) — diff shown for confirmation]');
+    return 'continue';
+  }
+  /**
+   * `.path`, BECAUSE THESE ARE RECORDS AND NOT STRINGS — and the bug was not cosmetic.
+   *
+   * `qaChangedFiles()` returns `ChangedFile[]`; interpolating one yields "[object Object]".
+   * Measured on a real run: the model was handed "Files changed (1): - [object Object]" and
+   * signed off saying "the working fix is the one currently on disk", while the produced patch was
+   * ZERO BYTES. It had reverted its own edit, and the evidence line — the one thing here whose job
+   * is to tell it what actually landed — confirmed a change it could not name.
+   *
+   * So the count alone is not evidence either: a file can be touched and end up byte-identical.
+   * Say which files, and say when nothing survived in them.
+   */
+  // Written beside the run, because the container is thrown away and the transcript is not indexed.
+  if (!treeUnreadable && changed.length === 0) {
+    try {
+      const body = `# ayin — no edits made\n\nround ${round}\n\n## What the model reported\n\n${result}\n\n`
+        + `## Cause given\n\n${String(params.cause ?? '(none)')}\n`;
+      writeFileSync(reportPath('ayin-no-edit-report.md'), body);
+      log('INFO', 'no_edit_report_written', { round: String(round) });
+    } catch (err) {
+      log('WARN', 'no_edit_report_failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  const named = changed.filter((f) => f.path);
+  const evidence = named.length
+    ? `\n\nFiles changed (${named.length}):\n${named.map((f) => `  - ${f.path}${f.exists ? '' : ' (deleted)'}`).join('\n')}`
+    : treeUnreadable
+      // Saying "no files were changed" here, with no repository to read, is the lie this whole
+      // distinction exists to prevent.
+      ? '\n\n(This directory is not a git repository, so what changed could not be read.)'
+      : '\n\nNo files were changed.';
+  const composed = `${result}${evidence}`;
+  addMessage('assistant', composed);
+  await writeHandoff('finish', st.currentGoal, round, maxRounds);
+  log('INFO', 'agent_done', { round: String(round), reason: 'finish',
+    files: String(changed.length), toolsRun: String(turn.toolsRunThisTurn), discards: String(turn.workingRetries) });
+  return 'return';
+}

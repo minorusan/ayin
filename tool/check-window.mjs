@@ -396,8 +396,13 @@ console.log('             skeptic pass: fires once, skips when proven, expires o
  * The `double_text` exit ended six of six empty-patch runs, each with an intention as its last words.
  * Interactive keeps its text exit: there a reply IS the answer and someone reads it.
  */
-const agentSrc = readFileSync(new URL('../src/agent.ts', import.meta.url), 'utf8');
-const headlessBlock = agentSrc.slice(agentSrc.indexOf('if (HEADLESS) {'), agentSrc.indexOf("reason: 'double_text'"));
+const { readdirSync: rdAgent, existsSync } = await import('node:fs');
+const agentDirUrl = new URL('../src/agent/', import.meta.url);
+const agentSrc = [new URL('../src/agent.ts', import.meta.url), ...(existsSync(agentDirUrl) ? rdAgent(agentDirUrl) : []).filter((f) => f.endsWith('.ts')).sort().map((f) => new URL(f, agentDirUrl))]
+  .map((u) => readFileSync(u, 'utf8')).join('\n');
+// The headless branch is the `if (HEADLESS) {` NEAREST before the double_text exit — not the first in the file.
+const doubleTextAt = agentSrc.indexOf("reason: 'double_text'");
+const headlessBlock = agentSrc.slice(agentSrc.lastIndexOf('if (HEADLESS) {', doubleTextAt), doubleTextAt);
 if (/if \(consecutiveText < 2\)/.test(headlessBlock)) {
   fail('the headless text branch still exits after N prose replies — finish() must be the only way out');
 }

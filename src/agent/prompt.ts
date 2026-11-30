@@ -1,0 +1,286 @@
+/**
+ * Assembling one round's prompt: a byte-stable system message, the window, then the volatile block.
+ */
+
+import { activeModelId, activeContextTokens } from '../llm/manager.js';
+import { toolsSystemPrompt } from '../tools.js';
+import { getSummary } from '../summary.js';
+import { getGoal } from '../goal.js';
+import { log } from '../log.js';
+import { getPrompt } from '../prompts.js';
+import { getRules } from '../rules.js';
+import { isLogCoverage, isNaamah, isVerbose } from '../modes.js';
+import { pendingCorpus } from '../indulge/inject.js';
+import { guardDirective } from '../tool-guard.js';
+import { planProgressBlock } from '../plan/progress.js';
+import { st, conversationWindow, type Message } from './state.js';
+import { gatheredFacts, directions, evidenceBlock } from './facts.js';
+import { renderCallLedger } from './ledger.js';
+import { RESPONSE_RESERVE_TOKENS, approxTokens, dedupeRepeatedResults, compressOldest, trimToContext } from './window.js';
+
+/**
+ * Assemble the prompt for one round: a STABLE system message, the conversation, then the volatile
+ * block. Exported so `tool/check-gates.mjs` can assert the invariant this shape exists for — the
+ * system message must be byte-identical across rounds, or every round re-prefills the whole window.
+ */
+export function buildMessages(round: number, maxRounds: number): Message[] {
+  const summary = getSummary();
+  const messages: Message[] = [];
+  // NOTE: `summary.summary` was read here and then never used — the rolling summary has not reached
+  // the model for as long as that line existed, and `updateSummary` is disabled besides ("was
+  // hallucinating"), so it is empty for new sessions. It IS injected below when non-empty, which is
+  // what makes a RESTORED summary from `/resume` mean something.
+
+  let systemContent = toolsSystemPrompt();
+
+  // WHAT it runs on, not just who it is.
+  //
+  // The prompt used to say "You are Ayin, a terminal coding agent" and nothing about the model.
+  // Asked "what model are you?", a distilled model primed by 12k chars of agentic-harness prompt
+  // fills that gap with a famous vendor and states it confidently: the same build claimed
+  // "Claude, developed by Anthropic" in one session and "OpenAI's o3" in the next. Ayin KNOWS the
+  // answer (the served model id) — so it says it. Verified: with this line qwen3.6 answers
+  // "Ayin, running on qwen3-coder:30b"; without it, it confabulates a vendor.
+  const servedModel = activeModelId();
+  if (servedModel) {
+    const identity =
+      // Names the MODEL and nothing else. It used to name the author's own backend, which every install
+      // then recited on every turn — "what model are you" is the first thing anyone asks a new agent, and
+      // a stranger would have been told about a service they do not run.
+      `You are running on the local model "${servedModel}" — you are ` +
+      `NOT Claude, ChatGPT, Gemini or any hosted assistant. If asked what model you are, answer: ` +
+      `Ayin running on ${servedModel}. Never guess a vendor or model name.`;
+    const anchored = systemContent.replace(/^(You are Ayin[^\n]*)/, `$1\n${identity}`);
+    // A custom system prompt (prompts.json) may not start that way — then just put it on top.
+    systemContent = anchored === systemContent ? `${identity}\n\n${systemContent}` : anchored;
+  }
+
+  // Project expertise — detected from filesystem, injected at the top
+  if (st.projectExpertise) {
+    systemContent = `You are an expert in: ${st.projectExpertise}.\n\n${systemContent}`;
+  }
+
+  // Operator modes. Both are stable for the whole turn — they change only when a command is typed —
+  // so they live above the prefix boundary and cost one cache invalidation per toggle, not per round.
+  // Brevity is the DEFAULT and `/verbose` opts out of it; log coverage is opt-in via `/logcover`.
+  if (!isVerbose()) {
+    systemContent += `\n\n${getPrompt('brevity')}`;
+  }
+  if (isLogCoverage()) {
+    systemContent += `\n\n${getPrompt('logCoverage')}`;
+  }
+  // The design workflow is INSTRUCTION, not preference — see `modes.ts#isNaamah`. Off, it is not in the
+  // prompt at all, and `modelTools()` withholds the tool to match.
+  if (isNaamah()) {
+    systemContent += `\n\n${getPrompt('naamah')}`;
+  }
+
+  const rules = getRules();
+  if (rules) {
+    systemContent = `<rules>\n${rules}\n</rules>\n\n${systemContent}`;
+  }
+
+  // Session goal — the auto-determined overall direction (goal.ts). This is the anti-wander
+  // anchor: it stays stable while `currentGoal` (the latest raw input) changes turn to turn.
+  const sessionGoal = getGoal();
+  if (sessionGoal) {
+    systemContent += `\n\nSession goal (the user's overall direction — keep every step aligned with this and do not wander off it): ${sessionGoal}`;
+  }
+
+  /**
+   * THE PREFIX MUST NOT MOVE.
+   *
+   * Everything above this line is byte-identical for every round of the session: tools, identity,
+   * detected expertise, rules, session goal. Everything below CHANGES between rounds — the round
+   * counter, gathered facts, blocked calls, the judge's verdict, the CTA reminder — and it used to be
+   * appended to the SYSTEM message, at the very front of the prompt.
+   *
+   * A server caches a KV *prefix*. Change byte 300 of a 14k-token prompt and every token after it is
+   * re-computed, so each round paid full prefill for the whole window again. Measured on one bug
+   * investigation: ~15s per round while the window was small, ~104s per round once it filled, with
+   * the GPU otherwise idle and the model fully resident.
+   *
+   * So the volatile material rides at the END, after the conversation, where new tokens are the only
+   * new work. It is sent as a `user` turn rather than a second system message because only the first
+   * system message is honoured reliably across chat templates.
+   */
+  let volatile = '';
+  if (st.currentGoal) {
+    volatile += `\n\nCurrent task: ${st.currentGoal}`;
+  }
+
+  // Auto-research grounding for this turn (web search ran before the base call, per the trigger).
+  // A rolling summary carried in from a resumed session — prior context the window can't hold.
+  if (summary.summary) {
+    volatile += `\n\nContext from earlier in this session (restored):\n${summary.summary}`;
+  }
+
+  // A plan produced before this turn (plan mode) — the agent's marching orders for a big request.
+  if (st.planContext) {
+    volatile += `\n\n${st.planContext}`;
+  }
+
+  /**
+   * AND WHERE THE PLAN ACTUALLY IS — measured, not recalled.
+   *
+   * The block above is the same bytes in every round of the turn, which is right for a plan and
+   * wrong for progress against it: the model was left to remember which phase it had finished and to
+   * take its own word for whether it worked. This carries what ayin CHECKED (see `plan/verify.ts`),
+   * and it is empty until something has happened, so a turn that has not started a phase pays
+   * nothing for it.
+   */
+  const progress = planProgressBlock();
+  if (progress) {
+    volatile += `\n\n${progress}`;
+  }
+
+  if (st.researchContext) {
+    volatile += `\n\n${st.researchContext}`;
+  }
+
+  /**
+   * THE DIRECT READS, IN THE PROMPT — which is where they always should have been.
+   *
+   * This store existed and was spent on the judge and the write-critic only; its own comment said the
+   * prompt block "stays explore-only so this costs no prompt budget". That saving is what blinded the
+   * turn: history is compressed and evicted, so a finding recorded nowhere else stops existing, and on
+   * the measured session the model's entire durable memory was two explore results out of eighty calls.
+   * It costs budget now, bounded by `evidenceBudgetChars`.
+   */
+  const evidence = evidenceBlock();
+  if (evidence) {
+    volatile += evidence;
+  }
+
+  // Programmatic fact tracker — no LLM, just concatenated explore results.
+  if (gatheredFacts.length > 0) {
+    volatile += `\n\nFacts gathered so far (${gatheredFacts.length} explore calls):\n`;
+    gatheredFacts.forEach((fact, i) => {
+      volatile += `${i + 1}. ${fact}\n\n`;
+    });
+  }
+
+  // What has already run. Same reasoning as the blocked list below, applied to the calls that
+  // SUCCEEDED — a result that scrolled out of the window is indistinguishable, from the model's side,
+  // from a call it never made.
+  const ledger = renderCallLedger();
+  if (ledger) {
+    volatile += `\n\n${ledger}`;
+  }
+
+  // Blocked / denied calls — a refusal that only lives in a tool_response scrolls out of the window
+  // and the model tries again. Here it is present every round for as long as the turn lasts.
+  const blockedDirective = guardDirective();
+  if (blockedDirective) {
+    volatile += `\n\n<blocked-calls>\n${blockedDirective}\n</blocked-calls>`;
+  }
+
+  // Direction history — what the critic rejected, so the model doesn't repeat
+  if (directions.length > 0) {
+    volatile += `\n\nPrevious approaches that were rejected by the internal reviewer:\n`;
+    directions.forEach((d, i) => {
+      volatile += `${i + 1}. ${d}\n`;
+    });
+    volatile += `Do not repeat these approaches. Try a different angle.\n`;
+  }
+
+  // What the corpus knows about THIS prompt. In the volatile block, never the prefix: it changes
+  // every turn by definition, and the system message must stay byte-identical for the KV cache.
+  const corpus = pendingCorpus();
+  if (corpus) {
+    volatile += `\n\n<corpus>\n${corpus}\n</corpus>`;
+  }
+
+  // CTA tracking — remind the model of its deliverable if overdue
+  const remaining = maxRounds - round - 1;
+  if (st.ctaTarget && !st.ctaDelivered && round >= 5) {
+    volatile += `\n\nYour deliverable: write the final output to ${st.ctaTarget}. You have not done this yet.`;
+  }
+
+  // With no cap there is no denominator and no deadline to announce. Stating a bare round number is
+  // still worth it — it is how the model knows it is mid-turn — but every pressure line is gone:
+  // "3 rounds left" is exactly the nudge that bought rushed conclusions, and it cannot be true here.
+  if (!Number.isFinite(maxRounds)) {
+    volatile += `\n\n[Round ${round + 1}. Take the rounds you need; stop when the work is done.]`;
+  } else if (remaining <= 3) {
+    volatile += `\n\n[URGENT: Round ${round + 1}/${maxRounds}. Only ${remaining} round(s) left. Write your final answer now.]`;
+  } else if (round >= Math.floor(maxRounds * 0.75)) {
+    volatile += `\n\n[Round ${round + 1}/${maxRounds}. Past 75% — converge toward your conclusion.]`;
+  } else {
+    volatile += `\n\n[Round ${round + 1}/${maxRounds}.]`;
+  }
+
+  messages.push({ role: 'system', content: systemContent });
+  const volatileTurn = volatile.trim()
+    ? { role: 'user', content: `<session-context>\n${volatile.trim()}\n</session-context>` }
+    : null;
+
+  // Compression is ON DEMAND, not on a schedule. See `compressOldest`.
+  const fixed = approxTokens(systemContent) + approxTokens(volatileTurn?.content ?? '');
+  // Reclaim the free space FIRST — duplicates cost nothing to remove — and only then ration evidence.
+  const deduped = dedupeRepeatedResults(conversationWindow);
+  const masked = compressOldest(conversationWindow, fixed, deduped.canonical);
+  for (const msg of conversationWindow) messages.push(msg);
+  if (volatileTurn) {
+    const last = messages[messages.length - 1];
+    if (last?.role === 'assistant' && last.continues) messages.splice(messages.length - 1, 0, volatileTurn);
+    else messages.push(volatileTurn);
+  }
+  logCoverage({
+    round,
+    system: systemContent,
+    history: messages.slice(1, volatileTurn ? messages.length - 1 : messages.length),
+    volatile: volatileTurn?.content ?? '',
+    maskedCount: masked.count,
+    maskedCharsDropped: masked.dropped + deduped.dropped,
+  });
+  return trimToContext(messages);
+}
+
+/**
+ * WHAT THE PROMPT IS MADE OF, and how much of the window went unused.
+ *
+ * `llm_usage` reports the prompt's exact size AFTER the call, which answers "how big" and nothing
+ * about "of what". Every context question worth debugging is a composition question — whether the
+ * fixed prefix is crowding out history, whether the masking is destroying evidence mid-turn, whether
+ * the headroom that is left is large enough that a cap firing at all is a bug. None of that was
+ * visible: a session that dropped from 21.4k to 13.8k tokens across ten rounds, with 42,000 tokens
+ * spare, produced no log line at all, because nothing here logs a subtraction.
+ *
+ * `dropped` is the load-bearing number. It is chars destroyed IN THE WINDOW, permanently — the
+ * masking writes its truncation back — so a rising total is evidence the agent is being starved
+ * while the window is empty, and it is the one number no downstream event can reconstruct.
+ *
+ * TOKENS HERE ARE ESTIMATES (chars ÷ 3, pessimistic, the same arithmetic `trimToContext` spends the
+ * budget with) and are labelled `est`. Joining this to the `llm_usage` for the same round gives the
+ * exact total beside this breakdown, which is the whole reason `round` is on both.
+ */
+export function logCoverage(c: {
+  round: number;
+  system: string;
+  history: Message[];
+  volatile: string;
+  maskedCount: number;
+  maskedCharsDropped: number;
+}): void {
+  const sys = approxTokens(c.system);
+  const hist = c.history.reduce((n, m) => n + approxTokens(m.content), 0);
+  const vol = approxTokens(c.volatile);
+  const ctx = activeContextTokens();
+  const used = sys + hist + vol;
+  log('INFO', 'prompt_coverage', {
+    round: String(c.round + 1),
+    estTokens: String(used),
+    prefixEst: String(sys),
+    historyEst: String(hist),
+    volatileEst: String(vol),
+    msgs: String(c.history.length),
+    masked: String(c.maskedCount),
+    dropped: String(c.maskedCharsDropped),
+    ctxTokens: String(ctx || 0),
+    // Unknown window → no headroom claim. A number invented here would be consulted and wrong,
+    // which is the failure the session meter already made once.
+    headroomEst: ctx ? String(ctx - RESPONSE_RESERVE_TOKENS - used) : '',
+    usedPct: ctx ? (100 * used / ctx).toFixed(1) : '',
+  });
+}

@@ -24,7 +24,7 @@ needs only Node, a POSIX shell, and one HTTP LLM endpoint.
 
 > **[`docs/LOOP.md`](LOOP.md) draws the loop as a state machine** — every state the turn can be in
 > and every way out of it, including the clap, the restart chain and its bound, the verification
-> budget and the gates on `finish()`. Read it before changing control flow in `agent.ts`,
+> budget and the gates on `finish()`. Read it before changing control flow in `agent.ts` / `src/agent/`,
 > `lost.ts` or `skeptic-pass.ts`, and update it in the same change.
 
 ## LLM connection (`connection.ts`)
@@ -793,7 +793,24 @@ forget.
 discover the same failure separately. One dialect serves all of them; that is what the abstraction is
 for.
 
-## Agent loop (`agent.ts`)
+## Agent loop (`agent.ts`, `src/agent/`)
+
+`agent.ts` is the entry (`runAgent`: timings, the trace root) and re-exports the public surface;
+the loop is `src/agent/turn.ts#runAgentTurn`. State shared across the modules is one object, `st`
+(`state.ts`) — an ES module `let` cannot be assigned from an importer — and per-turn flags live on a
+`TurnState` made fresh by every `runAgentTurn` call, so a restart starts clean by construction. A piece
+of the turn that used to `continue`/`break roundLoop`/`return` inside the loop now returns a `Flow`
+(`'next' | 'continue' | 'break' | 'return'`) and the loop acts on it.
+
+Where each step lives: prompt assembly `prompt.ts` · window budget `window.ts` · a reply with no tool
+call `reply.ts` → `finalize.ts` · a tool call `admit.ts` → `dispatch.ts` → `finish.ts` · after the loop
+`endings.ts`.
+
+**A refactor of the loop is checked by replay** (`tool/check-agent-replay.mjs`): a scripted fake model
+serves the HTTP contract, ayin runs headless on fixed scenarios, and every request it sends is recorded
+and normalized. `npm run replay:record` on the code you trust, change the loop, `npm run check:replay`
+— identical requests for identical replies is the behaviour a pure refactor must keep. Recordings are
+not committed: they carry the whole system prompt, which any prompt edit changes.
 
 1. User input → added to the conversation window + rolling summary.
 2. Build messages: **system prompt** (persona + **served-model identity** + tool list + the
@@ -2280,7 +2297,7 @@ other uncommitted thing in the file. The edit stayed in the operator's tree, and
 report called it *"the single most annoying interaction this session"*. The guard was not the defect.
 The only revert on offer was.
 
-**Every write is recorded at the one door.** `agent.ts` captures the bytes before the call and
+**Every write is recorded at the one door.** `agent/dispatch.ts` captures the bytes before the call and
 compares them after, for any tool that can mutate — in one place rather than in each tool, because
 the tool that forgot would be invisible and a tool added later would not know to. A call that
 reported success without changing bytes records nothing.
@@ -2947,7 +2964,7 @@ that copy was missing `prefab_inspect` and `animator_inspect`, so every Unity in
 could not have invalidated. Two lists answering "what is read-only" diverge, and the divergence shows up
 as a stale cache pointing at line numbers that moved.
 
-**Two other mechanisms fire on repeats** and are easy to mistake for this one. `agent.ts` skips a call that
+**Two other mechanisms fire on repeats** and are easy to mistake for this one. `agent/admit.ts` skips a call that
 appears **twice in a single model response** (they cannot return different answers) — and now says so in
 the window rather than dropping it silently, because a call that vanishes is indistinguishable next round
 from a tool that hung. And the per-tool **loop nudge** fires every 12th use of one tool in a turn (was 8: a
@@ -2976,7 +2993,7 @@ built for, a wrong `old_str` retried verbatim, has no read in between and is sti
 **Off by default for the session** — `/present` (bare) toggles it on for the rest of the session;
 `/presentthis <text>` forces it for exactly one turn regardless of the toggle (see "Off by default:
 toggle + one-shot force" above). `isPresenterSessionEnabled()` reports the current toggle state;
-`shouldRunPresenterThisTurn()` is the pure per-turn check `agent.ts` calls — unconditionally, so a
+`shouldRunPresenterThisTurn()` is the pure per-turn check `agent/finalize.ts` calls — unconditionally, so a
 `/presentthis` force is always consumed even on a turn Presenter ends up not running on.
 
 Runs **before** the QA gate, on the identical deterministic shape check QA has always used
@@ -3011,7 +3028,7 @@ strict `JSON.parse` would reject good answers for a cosmetic reason.
   below the presentation, de-emphasized in "cursive" — `toItalic()` (a Unicode Mathematical-Italic
   glyph transform; blessed has no real italic attribute) plus `escapeBlessedTags()`, the same pairing
   `chat.ts`'s own goal-line treatment uses. This lets the two be compared side by side while Presenter
-  is new. Once trusted, this block is meant to come out in `agent.ts` and the presentation stands alone
+  is new. Once trusted, this block is meant to come out in `agent/finalize.ts` and the presentation stands alone
   — a code change, not a design change, when that day comes.
 - **Project-type artifacts.** What a presentation owes beyond the file list depends on the kind of
   project, so it is decided by the **present executor** for the detected type (`executors/present/`),
@@ -3025,7 +3042,7 @@ strict `JSON.parse` would reject good answers for a cosmetic reason.
   one-grounding-call-per-sketch budget twice.
 - **Print ordering.** Interactive mode prints the raw reply immediately, unconditionally — UNLESS the
   shape check passes AND at least one of Presenter/QA will actually run this turn (`doQa || doPresenter`
-  in `agent.ts`), in which case the print is deferred: whichever pass runs decides the primary visible
+  in `agent/finalize.ts`), in which case the print is deferred: whichever pass runs decides the primary visible
   text. If Presenter runs and produces a presentation, it becomes that text, with the raw reply appended
   right after in cursive; if Presenter doesn't run this turn (toggle off, no `/presentthis`, headless) but
   QA does, the raw reply prints as normal and QA reviews it directly.
@@ -3065,7 +3082,7 @@ user has to.
 **Off by default for the session** — `/qa` (bare) toggles it on for the rest of the session;
 `/qathis <text>` forces it for exactly one reply regardless of the toggle (see "Off by default: toggle
 + one-shot force" above). `isQaSessionEnabled()` reports the current toggle state;
-`shouldRunQaThisTurn()` is the pure per-turn check `agent.ts` calls unconditionally, so a `/qathis`
+`shouldRunQaThisTurn()` is the pure per-turn check `agent/finalize.ts` calls unconditionally, so a `/qathis`
 force is always consumed even on a turn QA ends up not running on. `qaShouldRun()` itself is untouched
 by any of this — it stays a pure shape detector shared with Presenter (see above); the toggle/force
 layer decides *whether the gate is even allowed to fire this session*, on top of the shape it fires on.
@@ -3722,7 +3739,7 @@ Both tools return the refusal as an `Error:` string rather than throwing, which 
 `edit-truth.ts` reads to count an attempt as not-landed. The holes in the rule are as deliberate as the
 rule: a guard that fires on correct behaviour is one the next person deletes wholesale, taking the real
 check with it. The single exemption is `waiveReadOnce`, used only by the headless CTA force-write in
-`agent.ts`, where a refusal would mean the run delivers nothing at all — one path, consumed on use, and
+`agent/endings.ts`, where a refusal would mean the run delivers nothing at all — one path, consumed on use, and
 the read-back still applies.
 
 `npm run check:readguard` asserts every row above against the real tools in a temp directory.
@@ -3853,7 +3870,7 @@ the fragment as the whole and reasons confidently from it. So every bound is sta
     stdout. Diagnosed by comparing byte-for-byte against `ayin update`/`ayin version` (both already in
     the set, both clean). The command itself no longer exists in ayin (see above), but the fix stayed
     relevant enough to note: any future top-level ayin subcommand needs the same registration.
-- **Auto-research grounding** (`agent.ts#runResearch`): near-deterministic — if the prompt contains
+- **Auto-research grounding** (`agent/task.ts#runResearch`): near-deterministic — if the prompt contains
   `grounded`/`citing`/`citation`/`research`, ayin runs a `web_search` BEFORE the base LLM call and
   **pre-prompts the result into the turn** (a `<research-grounding>` block in the system context), so
   the answer is grounded + cited, **scientific methods first, then practical/household**, tailored to
@@ -5603,7 +5620,7 @@ tree knows about the internals). Design rules:
   head + tail with an honest middle marker, since a diff's end matters as often as its beginning. Every
   omission states how many lines and bytes were withheld, and that the full output is still an artifact
   (`Ctrl+O`) or can be handed to the background (`Ctrl+B`), so truncation never reads as data loss. The display budget is deliberately a *different*
-  number from the model's own clip in `agent.ts`: "how much should a human read" and "how much should
+  number from the model's own clip in `agent/window.ts`: "how much should a human read" and "how much should
   the model see" are different questions.
 - **Folding, on by default** (`Ctrl+F`, `widgets/chat.ts`). A second, blunter cap on top of the per-tool
   budget: five body lines per card, whatever the tool. The budget answers "how much of this tool is worth
@@ -5631,7 +5648,7 @@ tree knows about the internals). Design rules:
   (violet, reply crystallizing). **Event blips** flash transiently and auto-clear:
   `✓ 1.8s` on request.finish, `✓ <model> ready` on swap.finish, blinking `⚠ context overflow
   risk` on oom.warning. Idle hides the segment; a dead stream blanks it rather than showing a
-  stale phase. The ayin-layer postprocess (tool-call parsing in `agent.ts`) reports through
+  stale phase. The ayin-layer postprocess (tool-call parsing in `agent/turn.ts`) reports through
   the same segment as `postprocessing ayin`.
 - **Speaker anchors** (`widgets/chat.ts#redraw`): the transcript is parseable by the left
   gutter alone — `▌ bold` = the user (indigo bar, every line of a multi-line prompt),
@@ -5906,7 +5923,7 @@ else. Target, first match: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER
 
 Three call sites, each the existing funnel: `agent.ts#runAgent` (root), `llm/manager.ts#llmChat` (every
 generation — the same reason it holds the only `provider.generate`), and the `startRun` exec in
-`agent.ts` (the span opens INSIDE the run so the tool's own model calls inherit it through
+`agent/dispatch.ts` (the span opens INSIDE the run so the tool's own model calls inherit it through
 `AsyncLocalStorage`). Attribute names are mapped per receiver at export: Langfuse reads
 `langfuse.observation.*` / `langfuse.trace.*`, everything else gets OpenInference `input.value` /
 `output.value` / `openinference.span.kind`; `gen_ai.*` goes to both. No SDK: OTLP/HTTP takes JSON.
@@ -6062,7 +6079,25 @@ src/
 │                       CLAUDE.md + GEMINI.md report pointer only — no .gitignore, no cruft list;
 │                       chains onto foreign hooks; 5-min hook self-heal
 ├── resource-client.ts  backend resource door (POST /resource/<name>) + shared llm-authority dance
-├── agent.ts            the agent loop (build → call → parse → execute → loop)
+├── agent.ts            the agent loop's entry: runAgent (timing, trace root) + the public surface
+├── agent/              the loop itself (see "Agent loop" for which step lives where)
+│   ├── state.ts        shared mutable state `st`, the conversation window, the input queue
+│   ├── turn-state.ts   per-turn flags/counters (TurnState), Flow, the loop's policy constants
+│   ├── turn.ts         runAgentTurn: setup, the round loop, the restart
+│   ├── reply.ts        a reply with no tool call: answer or mid-work? (the nudges)
+│   ├── finalize.ts     an accepted answer: print/Presenter, QA, skeptic, artifacts, handoff
+│   ├── admit.ts        before a call runs: dedupe, rewrite, unknown/withheld, guard, cache, permission
+│   ├── dispatch.ts     run one call through runs.ts, record it, shape its result
+│   ├── finish.ts       finish(): the account, the skeptic hold, the diff at the door
+│   ├── endings.ts      after the loop: lost/unverified reports, max rounds, handoff note
+│   ├── prompt.ts       one round's prompt (stable system message + window + volatile block)
+│   ├── window.ts       clip, dedupe, compress, trim the window to the live context
+│   ├── ledger.ts       the call ledger rendered into every round
+│   ├── facts.ts        explore results, direct evidence, rejected directions
+│   ├── critic.ts       the write critic and circle detection
+│   ├── tree.ts         what THIS RUN changed in the working tree; the handover diff
+│   ├── task.ts         CTA, project kind, round cap, research grounding, session sync
+│   └── control.ts      interrupts, queued operator messages, the live-run ticker
 ├── llm/
 │   ├── manager.ts      active-model resolution + dialect selection; all LLM calls route here
 │   ├── types.ts        ModelDialect interface
