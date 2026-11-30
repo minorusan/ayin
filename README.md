@@ -894,6 +894,11 @@ what hijacks a terminal's own selection. Scroll with **PgUp/PgDn** or **Shift+�
 have the wheel, `/set mouse on` (or `AYIN_MOUSE=1`) turns on wheel events only; nothing becomes
 clickable, and Shift+drag then selects in terminals that implement the bypass.
 
+**Tracing.** `AYIN_TRACE=on` sends each turn as an OpenTelemetry trace — model calls with prompt,
+reply and tokens, tool calls with arguments and output — to Langfuse (set `LANGFUSE_PUBLIC_KEY` and
+`LANGFUSE_SECRET_KEY`) or any OTLP receiver (`OTEL_EXPORTER_OTLP_ENDPOINT`). Off by default: a trace
+ships your code to that backend. See ARCHITECTURE "Tracing".
+
 See [`SETUP.md`](SETUP.md) for the full list of tunables.
 
 ## Documentation

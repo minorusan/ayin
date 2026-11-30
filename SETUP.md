@@ -220,6 +220,22 @@ Kill switches, when you want the behaviour gone for one run rather than tuned:
 `AYIN_QA_PORT` / `AYIN_QA_PORT_DENY` (force or exclude a port in the webview reachability probe) ·
 `AYIN_MOUSE=0` (no wheel scrolling; keyboard only).
 
+### Tracing (Langfuse / OpenTelemetry)
+
+Off by default. A trace carries prompts, file contents and command output to the backend, so keys alone
+never enable it — `AYIN_TRACE=on` does.
+
+| Env var | Meaning | Default |
+|---|---|---|
+| `AYIN_TRACE` | `on` to export a trace per turn | off |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Langfuse project keys | — |
+| `LANGFUSE_BASE_URL` | Langfuse host (`https://us.cloud.langfuse.com`, or self-hosted) | `https://cloud.langfuse.com` (EU region) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | any OTLP/HTTP receiver instead (Phoenix, LangSmith, Braintrust); wins over Langfuse | — |
+| `OTEL_EXPORTER_OTLP_HEADERS` | `key=value,key2=value2` sent with each export | — |
+| `AYIN_TRACE_MAX_CHARS` | cap per span input/output | `100000` |
+
+Unsent batches wait in `~/.ayin-cli/traces/spool/` and are re-sent on the next run. See ARCHITECTURE "Tracing".
+
 ---
 
 ## 6. Diagrams and design enforcement

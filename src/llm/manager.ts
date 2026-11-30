@@ -27,6 +27,7 @@
 import { log } from '../log.js';
 import { getPrompt } from '../prompts.js';
 import { timed, takeLlmPurpose } from '../timing.js';
+import { inSpan, type SpanHandle } from '../trace.js';
 import type { LlmMessage, ModelDialect, ParseAllResult, ParsedToolCall } from './types.js';
 import { GemmaDialect } from './dialects/gemma.js';
 import { GlmDialect } from './dialects/glm.js';
@@ -701,10 +702,11 @@ export async function llmChat(messages: LlmMessage[], opts: LlmChatOptions = {})
   // EVERY model call is measured here, at the one funnel they all pass through. Wrapping callers
   // instead left the critic, the arbiters, the goal derivation and every connector loop unmeasured.
   const purpose = takeLlmPurpose();
-  return timed('llm', purpose, () => llmChatInner(messages, opts, purpose));
+  // …and every model call is TRACED here for the same reason (`trace.ts`; a no-op unless configured).
+  return inSpan('generation', purpose, (span) => timed('llm', purpose, () => llmChatInner(messages, opts, purpose, span)));
 }
 
-async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, purpose = 'sub-call'): Promise<string> {
+async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, purpose = 'sub-call', span?: SpanHandle): Promise<string> {
   /**
    * A BACKGROUNDED RUN ANSWERS ELSEWHERE, AND BRINGS ITS OWN THREE GLOBALS.
    *
@@ -772,10 +774,22 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
     : undefined;
   const promptChars = messages.reduce((n, m) => n + m.content.length, 0);
   const started = Date.now();
+  span?.set('gen_ai.operation.name', 'chat');
+  span?.set('gen_ai.system', provider.name);
+  span?.set('gen_ai.request.model', effModelId || undefined);
+  span?.set('ayin.purpose', purpose);
+  span?.set('ayin.tool_mode', declared ? 'native' : 'prompt');
+  span?.input(messages);
+  if (effModelId) span?.root().set('ayin.model', effModelId);
+  span?.root().set('ayin.provider', provider.name);
   try {
     let reply = stripLeakedReasoning(await narrateWait('thinking', async () => {
       const r = await provider.generate(messages, tools ? { tools } : undefined);
-      if (r.usage) recordUsage(r.usage, purpose, promptChars);
+      if (r.usage) {
+        recordUsage(r.usage, purpose, promptChars);
+        span?.set('gen_ai.usage.input_tokens', r.usage.in);
+        span?.set('gen_ai.usage.output_tokens', r.usage.out);
+      }
       return r.content;
     }));
 
@@ -798,6 +812,7 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
     // surface rather than hide.
     if (!offersTools && effDialect.parse(reply).toolCalls.length > 0) {
       log('INFO', 'tool_call_without_tools', { model: effModelId, dialect: effDialect.id });
+      span?.set('ayin.no_tools_retry', true);
       // The raw text, on disk. This is the reply that settles "did the model emit that, or did ayin
       // mangle it" — and it was previously kept nowhere unless /transcribe had been switched on
       // beforehand, which nobody does before the bug they did not expect.
@@ -826,6 +841,7 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
       model: effModelId, promptChars, replyChars: reply.length,
       ms: Date.now() - started, toolMode: declared ? 'native' : 'prompt',
     });
+    span?.output(reply);
     return reply;
   } catch (err) {
     // A failed call is the one an observer most wants; reported, then rethrown unchanged.

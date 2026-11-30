@@ -77,6 +77,7 @@ import { finishPlanProgress, planProgressBlock } from './plan/progress.js';
 import { liveTool } from './live-mirror.js';
 import { exploreCacheNoteTool } from './tools/explore/cache.js';
 import { setLlmPurpose } from './timing.js';
+import { flushTraces, inSpan } from './trace.js';
 
 
 let interrupted = false;
@@ -1278,7 +1279,12 @@ export async function runAgent(userInput: string): Promise<void> {
   // otherwise the first call of turn two would price the whole new prompt as something a tool added.
   resetUsageBaseline();
   try {
-    await runAgentTurn(userInput);
+    // The turn is the trace root (`trace.ts`): every model call and tool run below nests under it.
+    await inSpan('agent', 'agent-turn', async (span) => {
+      span.input(userInput);
+      span.set('session.id', getSessionId() ?? undefined);
+      await runAgentTurn(userInput);
+    });
   } finally {
     /**
      * THE TURN IS OVER, SO SAY SO — the indicator had no way to learn that.
@@ -1297,6 +1303,8 @@ export async function runAgent(userInput: string): Promise<void> {
     setAgentState('idle');
     const tally = formatTurnTimings();
     if (tally) addMessage('system', tally);
+    // Capped: a slow tracing backend costs the turn at most this, and the spool keeps what is unsent.
+    await flushTraces(3_000).catch(() => {});
   }
 }
 
@@ -3322,7 +3330,14 @@ async function runAgentTurn(rawInput: string): Promise<void> {
       const run = startRun(
         name,
         paramPreview,
-        (ctx: RunContext) => tool.execute(params, ctx),
+        // The span opens INSIDE the run, so model calls the tool makes (a subagent, explore) nest under it.
+        (ctx: RunContext) => inSpan('tool', name, async (span) => {
+          span.input(params);
+          const out = await tool.execute(params, ctx);
+          span.output(out);
+          if (name === 'finish' && typeof params.summary === 'string') span.root().output(params.summary);
+          return out;
+        }),
         { signal: turnAbort.signal },
       );
       const started = timed('tool', name, () => run.done, (line) => { addMessage('system', line); });

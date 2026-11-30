@@ -5887,6 +5887,41 @@ Read-only tools (`read_file`, `grep`, `find_files`, `explore`, `status`) are aut
 allow all / allow-all-with-prefix / deny). **Headless mode auto-approves** so unattended runs
 can finish — see the warning in `SETUP.md`.
 
+## Tracing (`trace.ts`) — OpenTelemetry out, one door
+
+Off unless `AYIN_TRACE=on`. Keys alone are not consent: a trace carries whole prompts, file contents and
+command output to a third party, and `LANGFUSE_*` / `OTEL_*` are often set machine-wide for something
+else. Target, first match: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` (+
+`OTEL_EXPORTER_OTLP_HEADERS`) — any OTLP/HTTP receiver: Phoenix, LangSmith, Braintrust, a collector — else
+`LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` (+ `LANGFUSE_BASE_URL`, default `https://cloud.langfuse.com`, the EU region), sent to
+`<base>/api/public/otel/v1/traces` with Basic auth.
+
+**Shape.** One trace per turn:
+
+    agent-turn            (agent)       input = the prompt, output = finish(summary), session.id
+    ├─ <purpose>          (generation)  gen_ai.request.model, gen_ai.usage.*, messages in, reply out
+    ├─ <tool name>        (tool)        params in, tool output out, ERROR status on throw
+    │  └─ <purpose>       (generation)  a model call a tool made (subagent, explore) nests under it
+    └─ …
+
+Three call sites, each the existing funnel: `agent.ts#runAgent` (root), `llm/manager.ts#llmChat` (every
+generation — the same reason it holds the only `provider.generate`), and the `startRun` exec in
+`agent.ts` (the span opens INSIDE the run so the tool's own model calls inherit it through
+`AsyncLocalStorage`). Attribute names are mapped per receiver at export: Langfuse reads
+`langfuse.observation.*` / `langfuse.trace.*`, everything else gets OpenInference `input.value` /
+`output.value` / `openinference.span.kind`; `gen_ai.*` goes to both. No SDK: OTLP/HTTP takes JSON.
+
+**Durability.** Ended spans buffer in memory and are flushed every 5s, at 50 spans or ~2 MB, and at the
+end of every turn (awaited, capped at 3s). A flush writes the batch to `~/.ayin-cli/traces/spool/`
+(temp + rename) BEFORE sending and deletes it only on a 2xx; a 408/429/5xx or unreachable backend keeps
+it, and the next flush or the next boot re-sends it. Other 4xx drop the batch (it would fail identically
+forever). The spool is capped at 500 files / 7 days. Lost on a hard kill: spans ended in the last <5s
+and spans still open. Strings are capped at `AYIN_TRACE_MAX_CHARS` (100 000) per input/output.
+
+**Never in the way.** Export errors are logged (`trace_send_failed`, `trace_batch_rejected`, …) and
+swallowed; the only wait on the turn path is the capped turn-end flush. Not yet: subagents launched as
+separate processes start their own trace rather than nesting (no `traceparent` propagation).
+
 ## Supporting modules
 
 - **`summary.ts`** — a rolling session summary, updated each exchange via the LLM and injected
