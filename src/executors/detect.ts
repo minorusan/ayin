@@ -1,10 +1,9 @@
 /**
  * Project-type detection — deterministic, cheap, and RECOMPUTED ON EVERY CALL.
  *
- * No cache, deliberately. A session is not pinned to one directory: the operator `cd`s from an
- * Arduino sketch into a Unity project and keeps talking to the same agent. A type decided once at
- * boot would then apply Arduino deliverables and an Arduino component catalog to a C# project, and
- * nothing in the output would say so — the gates would simply be quietly wrong for the rest of the
+ * No cache, deliberately. A session is not pinned to one directory: the operator `cd`s from a
+ * Flutter app into a Unity project and keeps talking to the same agent. A type decided once at
+ * boot would then apply Flutter deliverables to a C# project, and nothing in the output would say so — the gates would simply be quietly wrong for the rest of the
  * session. Detection is a few `existsSync` calls plus one bounded directory walk; running it per gate
  * invocation costs nothing measurable and removes the entire class of staleness.
  *
@@ -12,16 +11,11 @@
  *
  *   1. THE TREE — files on disk. Always wins when it says anything at all.
  *   2. THE REQUEST — only consulted when the tree is silent (no project marker of any kind), which
- *      is precisely the greenfield case: an empty directory and "create an Arduino project that…".
- *
- * That second source is the fix for a real, reproduced hole. Every Arduino behaviour in this codebase
- * hangs off `isArduinoProject(root)`, which requires an `.ino` to already exist. On the one turn
- * where component grounding matters most — the turn that CREATES the sketch — no `.ino` exists yet,
- * so the planner was handed "(not an Arduino project — omit the Arduino reference section)" and wrote
- * pinouts from memory. The request said "arduino" in its first sentence.
+ *      is precisely the greenfield case: an empty directory and "create a Flutter app that…". On
+ *      the turn that CREATES the project nothing is on disk yet, so the request is the only evidence.
  *
  * The request is never allowed to OVERRIDE the tree, only to speak when the tree has nothing to say.
- * A stray "arduino" in a prompt typed inside a Flutter repo must not switch the gates over.
+ * A stray "flutter" in a prompt typed inside a Unity repo must not switch the gates over.
  */
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -65,7 +59,7 @@ function findFile(root: string, re: RegExp, maxDepth = 4): string | null {
  */
 function hasShallowMarker(dir: string): boolean {
   const has = (p: string) => existsSync(join(dir, p));
-  return has('platformio.ini') || has('sketch.yaml') || (has('Assets') && has('ProjectSettings'))
+  return (has('Assets') && has('ProjectSettings'))
     || has('pubspec.yaml') || has('Cargo.toml') || has('go.mod') || has('package.json')
     // setup.py PREDATES pyproject.toml and still carries much of the Python world. Leaving it out
     // made every setup.py-era repository invisible here, which is most of the established ones.
@@ -79,11 +73,11 @@ const CONTAINER_MIN_PROJECTS = 2;
  * A DIRECTORY THAT HOLDS PROJECTS IS NOT ITSELF A PROJECT, and asking the tree what type it is
  * produces an answer that is not merely useless but confidently wrong.
  *
- * Measured, from a real session: `~/…/Projects` holds ten unrelated things. The `.ino` search below
- * walks four levels, found a sibling's `Arduino/2/Janitor/Janitor.ino`, and declared the container an
- * Arduino project — so *"build a Python website in testwebsite-2"* was planned with the Arduino
- * executor, the component catalog and the sketch-naming rule. The evidence line said which file
- * decided it, which is the only reason this took minutes to find rather than an afternoon.
+ * Measured, from a real session: `~/…/Projects` holds ten unrelated things. A file search that walks
+ * several levels found a sibling project's file and declared the container that sibling's type — so
+ * *"build a Python website in testwebsite-2"* was planned with the wrong executor. The evidence line
+ * said which file decided it, which is the only reason this took minutes to find rather than an
+ * afternoon.
  *
  * The test is deliberately about the CHILDREN and never about depth: a monorepo whose root carries its
  * own `package.json` answers on the line below before this is ever consulted, and a container by
@@ -106,21 +100,15 @@ export function isProjectContainer(root: string): boolean {
 }
 
 /**
- * What the FILES say. Ordered most-specific first: an Arduino sketch inside a repo that also has a
- * `package.json` (a tooling repo shipping an example sketch) is still, for the directory the operator
- * is standing in, an Arduino project — and the Arduino gates are the ones that produce useful output
- * there.
+ * What the FILES say. Ordered most-specific first: a Unity project that also carries a `package.json`
+ * (editor tooling) is still a Unity project, and the Unity gates are the ones that produce useful
+ * output there.
  */
 function fromTree(root: string): { type: ProjectType; evidence: string } | null {
   // Before anything else, because a container's contents can only mislead about the container.
   if (isProjectContainer(root)) return null;
 
   const has = (p: string) => existsSync(join(root, p));
-
-  if (has('platformio.ini')) return { type: 'arduino', evidence: 'platformio.ini' };
-  if (has('sketch.yaml')) return { type: 'arduino', evidence: 'sketch.yaml' };
-  const sketch = findFile(root, /\.(ino|pde)$/i);
-  if (sketch) return { type: 'arduino', evidence: sketch };
 
   if (has('Assets') && has('ProjectSettings')) return { type: 'unity', evidence: 'Assets/ + ProjectSettings/' };
   if (has('pubspec.yaml')) return { type: 'flutter', evidence: 'pubspec.yaml' };
@@ -140,13 +128,11 @@ function fromTree(root: string): { type: ProjectType; evidence: string } | null 
 /**
  * What the REQUEST says — consulted only when the tree is silent.
  *
- * Deliberately narrow. Each pattern names something that is not plausibly about anything else: a
- * board, a sketch extension, an Arduino core API call. "LED" alone is not enough (a web project has
- * LED indicators too); "LED" beside a pin/resistor/breadboard word is.
+ * Deliberately narrow. Each pattern names something that is not plausibly about anything else: an
+ * engine, a framework, a manifest.
  *
  * ORDER IS THE TIE-BREAK, most specific first. `python` and `node` sit last because their vocabulary is
- * the broadest — "a Python script that flashes the Arduino" is an Arduino request, and the arduino
- * patterns above claim it first.
+ * the broadest.
  *
  * `python`, `node` and `unity` are here so an EMPTY directory plus "set up a Python CLI" reaches the
  * greenfield plan executor (`executors/plan/greenfield/`) instead of the generic Node/web survey, which
@@ -155,9 +141,6 @@ function fromTree(root: string): { type: ProjectType; evidence: string } | null 
  * mode then spends two full `explore` loops discovering that an empty directory is empty.
  */
 const REQUEST_PATTERNS: Array<[ProjectType, RegExp]> = [
-  ['arduino', /\barduino\b|\.ino\b|\bplatformio\b|\bbreadboard\b|\bpinMode\b|\bdigitalWrite\b|\banalogWrite\b|\barduino[- ]?(uno|nano|mega)\b|\b(uno|nano)\s+r[34]\b/i],
-  ['arduino', /\b(led|servo|buzzer|potentiometer|photoresistor)\b[\s\S]{0,80}\b(pin|resistor|breadboard|circuit|wire|wiring|anode|cathode|gpio)\b/i],
-  ['arduino', /\b(pin|gpio)\b[\s\S]{0,80}\b(led|servo|buzzer|button|switch|sensor)\b[\s\S]{0,80}\b(resistor|breadboard|circuit|wiring|solder)\b/i],
   ['unity', /\bunity\b[\s\S]{0,40}\b(scene|prefab|monobehaviour|gameobject|project|game|editor|urp|hdrp)\b|\b(project|game|app|prototype)\b[\s\S]{0,40}\bunity\b|\bmonobehaviour\b|\bprefab\b/i],
   ['flutter', /\bflutter\b|\bdart\b[\s\S]{0,40}\bwidget\b|\bpubspec\b/i],
   ['python', /\bpython\b|\bpyproject\b|\bpytest\b|\bdjango\b|\bflask\b|\bfastapi\b|\.py\b/i],

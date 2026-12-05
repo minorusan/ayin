@@ -1,0 +1,23 @@
+THIS PROJECT WAS JUST BOOTSTRAPPED. It routes, logs, analyzes clean and has passing tests; do not recreate any of it. Its working rules are in AYIN.md.
+
+  lib/main.dart                     starts AppLogger, sends uncaught errors to it, runs App. Leave it alone.
+  lib/app.dart                      MaterialApp.router, the themes, the one AppRouter.
+  lib/constants/app_constants.dart  every colour, font, size and limit. Change values here, nowhere else.
+  lib/theme/app_theme.dart          ThemeData built from the constants.
+  lib/router/app_router.dart        the route list: home, settings, logs, log file.
+  lib/logging/app_logger.dart       the logger: AppLogger.instance.debug/info/warning/error(message, tag: …).
+  lib/views/*_view.dart             home (empty: the first feature goes here), settings, logs, log_file.
+  lib/widgets/*.dart                small widgets, one per file; none navigates, they take callbacks.
+  test/                             navigation_test drives home > settings > logs; file_log_store_test.
+
+Add a screen: lib/views/<name>_view.dart with one @RoutePage() class; one AutoRoute line in app_router.dart; `dart run build_runner build`; then context.router.push(const <Name>Route()).
+
+Routes are generated: <Name>Route does not exist until build_runner has run, so a step that adds or renames a route is followed by one that runs it. NEVER write or edit lib/router/app_router.gr.dart. app_router.dart re-exports it, so a view imports only '../router/app_router.dart'.
+
+Debug with AppLogger, never print. State goes in the smallest widget that needs it.
+
+`flutter pub get` and the first generator pass are started in the background when the SDK is on PATH. If a route class or app_router.gr.dart is missing: flutter pub get && dart run build_runner build
+
+Installed packages: auto_route, path_provider, share_plus. Any other import fails to compile until it is added to pubspec.yaml and `flutter pub get` runs.
+
+Verify with `flutter analyze` (must be clean; the project starts clean) and `flutter test`.

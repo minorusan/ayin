@@ -74,7 +74,7 @@ interface TurnState {
   passes: number;
   criteria: Criterion[] | null;
   lastIssues: QaIssue[];
-  /** Units (Arduino sketches) whose artifacts the executor already regenerated this turn. */
+  /** Units whose artifacts the executor already regenerated this turn. */
   prepared: Set<string>;
 }
 
@@ -137,8 +137,8 @@ export function qaChangedFiles(): ChangedFile[] {
     // what catches files written through `bash`; without it, a turn that wrote everything with a
     // heredoc reports zero changed files and `qaShouldRun` declines with "nothing changed this turn".
     // The gate then does not fail, it SILENTLY DOES NOT RUN, which is worse and invisible. Measured on
-    // a benchmark project in a fresh directory: it shipped a sketch that could not compile, past a
-    // naming bar and a compile probe that both existed and never got the chance to look.
+    // a benchmark project in a fresh directory: it shipped code that could not compile, past a
+    // compile probe that both existed and never got the chance to look.
     for (const p of filesModifiedSince(projectRoot(), turn.startedMs)) paths.add(p);
   }
   const touchedAbs = new Set([...turn.touched].map((p) => describeFile(p).path));
@@ -327,10 +327,9 @@ export async function qaGate(
     const executor = qaExecutorFor(ctx);
     log('INFO', 'qa_executor', { project: describeProject(ctx), executor: executor.config.id, pass: String(pass) });
 
-    // PREPARE FIRST. The executor produces the artifacts its own criteria are about (for Arduino:
-    // the wiring diagram) BEFORE anything is judged. Doing this after the verdict — which is what
-    // happened before — meant pass 1 reliably failed a criterion the very next step would satisfy,
-    // burning a whole fix pass on nothing. See executors/qa/arduino/index.ts for the measurement.
+    // PREPARE FIRST. The executor produces the artifacts its own criteria are about (for Flutter:
+    // the generated routes) BEFORE anything is judged. Doing this after the verdict meant pass 1
+    // reliably failed a criterion the very next step would satisfy, burning a whole fix pass on nothing.
     setActivityDetail(`preparing ${ctx.type} artifacts before review`);
     const prepared = await executor.prepare(ctx, files);
     if (prepared.produced.length) {
@@ -348,7 +347,7 @@ export async function qaGate(
      * A project type may declare (`ExecutorConfig.factsOnly`) that its deterministic facts ARE the gate:
      * no criteria are derived, no evidence is gathered, and the judge is never asked. Unity is the case
      * that forced it — "does the C# compile" is the floor, and everything the generic path asked of a
-     * Unity project was either wrong for the type (a README needing "a parts list and a pin map", which
+     * Unity project was either wrong for the type (a README rule written for another project type, which
      * hard-failed every turn on a real repo) or unmeasurable without launching the editor.
      *
      * Placed here, before `deriveCriteria`, because the point is to spend nothing: two LLM calls per pass
@@ -445,8 +444,8 @@ export async function qaGate(
 
     // HARD FACTS SHORT-CIRCUIT THE JUDGE. A compiler's exit code, a missing required file, a README
     // with the scaffold's TODO markers still in it — these are binary, and asking a model to weigh them
-    // is how "enforce" quietly becomes "mention". Measured: a README with NO pin map produced the fact
-    // "names no pins", and the judge passed the turn anyway (`QA FAIL 1/3` → fix → `QA PASS 2/3`).
+    // is how "enforce" quietly becomes "mention". Measured: a README failed its substance fact and the
+    // judge passed the turn anyway (`QA FAIL 1/3` → fix → `QA PASS 2/3`).
     //
     // The judge still runs afterwards for everything that IS a judgement. This only removes its
     // discretion over things that are not. See `ProbeFact.hard`.

@@ -8,7 +8,7 @@ import { pushMessage } from '../summary.js';
 import { addMessage } from '../ui.js';
 import { log } from '../log.js';
 import { IDLE_CALL, noteCall } from '../lost.js';
-import { DEFERRAL_NUDGE, looksLikeDeferral } from '../deferral.js';
+import { looksLikeDeferral } from '../deferral.js';
 import { promisesTheReportItself, reportsRatherThanPromises, stoppedShort } from '../announced.js';
 import { attemptsSummary, claimsAnEditThatDoesNotExist, editAttempts } from '../edit-truth.js';
 import { recordRaw, recordAnswer } from '../session-record.js';
@@ -147,10 +147,7 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
     recordRaw(round, 'promised the report instead of writing it', response);
     log('INFO', 'report_promise_nudged', { round: String(round), attempt: String(turn.reportNudges) });
     pushToWindow('assistant', parsed.text ?? response);
-    pushToWindow('user', renderToolResult(
-      'That said you WILL write it; it did not write it. Nothing was performed and nobody can read a '
-      + 'preamble. You have the material — write the report itself NOW, in full, in your next reply, '
-      + 'with no sentence about being about to.'));
+    pushToWindow('user', renderToolResult(getPrompt('reportPromiseNudge')));
     return 'continue';
   }
 
@@ -232,7 +229,7 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
     log('INFO', 'deferral_nudge', { round: String(round) });
     pushToWindow('assistant', response);
     pushMessage('assistant', response);
-    pushToWindow('user', DEFERRAL_NUDGE);
+    pushToWindow('user', getPrompt('deferralNudge'));
     return 'continue';
   }
 

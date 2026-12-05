@@ -45,7 +45,8 @@ import { basePlanExecutor, ensureReadme } from '../base/index.js';
 import { branchFiles, writeBranchFiles } from './files.js';
 import { commitScaffold, ensureGitRepo } from '../git.js';
 
-const greenfieldPrompts = prompts.register('greenfield', packagePath('prompts', 'greenfield')).bundle;
+/** Exported for `plan/flutter`, whose bootstrapped-project grounding lives in the same namespace. */
+export const greenfieldPrompts = prompts.register('greenfield', packagePath('prompts', 'greenfield')).bundle;
 
 /**
  * `node` IS DELIBERATELY ABSENT, and `config.json` says the same thing.

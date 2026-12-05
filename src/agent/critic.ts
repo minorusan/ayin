@@ -13,6 +13,9 @@ import { st } from './state.js';
 import { directions } from './facts.js';
 import { ensureToolRuntime } from '../tool-wiring.js';
 
+/** Any dialect's tool-call envelope: qwen/gemma `<function=…>`/`<parameter=…>`, glm/hermes `<tool_call>`. */
+const TOOL_MARKUP = /<function\s*=|<parameter\s*=|<\/?tool_call>/i;
+
 // This module imports a tool implementation directly, so it wires the runtime itself rather than
 // trusting that some other module loaded the registry first (see check-gates: import order).
 ensureToolRuntime();
@@ -48,7 +51,14 @@ export async function runCritic(proposedAnswer: string, facts: string[]): Promis
     const peerResponse = await llmChat([{ role: 'user', content: peerPrompt }]);
     peerConclusion = peerResponse.trim();
     log('INFO', 'critic_peer', { conclusion: peerConclusion.substring(0, 300) });
-    addMessage('system', `[peer review: ${peerConclusion.substring(0, 100)}...]`);
+    // A peer that answered with a TOOL CALL did not answer. Measured: qwen replied
+    // `<function=bash><parameter=command>echo "thinking"…` here, which was printed raw into the chat and
+    // then handed to the arbiter as a competing "direction". It has no conclusion to rate — skip the critic.
+    if (!peerConclusion || TOOL_MARKUP.test(peerConclusion)) {
+      log('WARN', 'critic_peer_unusable', { reason: peerConclusion ? 'tool-call markup' : 'empty' });
+      return null;
+    }
+    addMessage('system', `peer review: ${peerConclusion.replace(/\s+/g, ' ').substring(0, 100)}…`, { interim: true });
   } catch {
     return null;
   }

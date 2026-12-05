@@ -54,9 +54,26 @@ export function longOperationMs(): number {
   return getConfig('longOperationMs', DEFAULT_LONG_MS);
 }
 
+/**
+ * When the current turn started, and whether it is the first one.
+ *
+ * The first turn is measured from process start, because boot and discovery belong to it. Every later
+ * turn is measured from its own start: `process.uptime()` there includes every minute the operator
+ * spent reading and typing between turns, which the report then called an "instrumentation gap" —
+ * 14 of 17 minutes "unmeasured" on a session whose turn was three minutes long.
+ */
+let turnStartedAt = 0;
+let firstTurn = true;
+
 export function resetTurnTimings(): void {
   turn = [];
+  if (turnStartedAt) firstTurn = false;
+  turnStartedAt = Date.now();
 }
+
+/** The last full report, kept so the TUI can show one line and hand the rest to Ctrl+S. */
+let lastReport: string | null = null;
+export function lastTimingReport(): string | null { return lastReport; }
 
 export function turnTimings(): readonly PhaseTiming[] {
   return turn;
@@ -120,14 +137,17 @@ export async function timed<T>(
  * fourteen model calls, and "llm ×14 — 6m 20s total, slowest 55s" is the sentence that identifies a
  * bottleneck, while fourteen separate lines are the same information arranged so nobody reads it.
  */
-export function formatTurnTimings(): string | null {
+export function formatTurnTimings(): { brief: string; full: string } | null {
   if (!turn.length) return null;
 
   const accounted = turn.reduce((n, t) => n + t.ms, 0);
-  // The SESSION, from the moment node started — not from ayin's first measured phase. `process.uptime`
-  // is the only clock that includes the runtime's own boot, module loading, tool discovery and prompt
-  // registration, and those are exactly the parts a phase tally cannot see.
-  const session = Math.round(process.uptime() * 1000);
+  // The FIRST turn runs from the moment node started — not from ayin's first measured phase.
+  // `process.uptime` is the only clock that includes the runtime's own boot, module loading, tool
+  // discovery and prompt registration, and those are exactly the parts a phase tally cannot see.
+  // Later turns run from their own start, so the operator's idle time is never billed as a gap.
+  const session = firstTurn || !turnStartedAt
+    ? Math.round(process.uptime() * 1000)
+    : Date.now() - turnStartedAt;
   const unaccounted = Math.max(0, session - accounted);
   const slowest = turn.reduce((m, t) => (t.ms > m.ms ? t : m), turn[0]);
 
@@ -150,7 +170,7 @@ export function formatTurnTimings(): string | null {
 
   const pct = (ms: number): string => `${Math.round((ms / Math.max(1, session)) * 100)}%`;
   const lines = [
-    `where the session went — ${human(session)} wall clock, ${turn.length} measured operation(s)`,
+    `where the ${firstTurn ? 'session' : 'turn'} went — ${human(session)} wall clock, ${turn.length} measured operation(s)`,
   ];
   for (const [phase, e] of rows) {
     lines.push(`  ${human(e.ms).padStart(7)}  ${pct(e.ms).padStart(4)}  ${phase} ×${e.n}`
@@ -167,8 +187,21 @@ export function formatTurnTimings(): string | null {
       : ' — startup and teardown, within tolerance'));
 
   // BARK on anything that took longer than a person will sit still for, by name.
-  for (const t of turn) {
-    if (t.ms >= announceAt) lines.push(`  SLOW: ${t.phase} took ${human(t.ms)}${t.detail ? ` · ${t.detail.slice(0, 70)}` : ''}`);
+  const slow = turn.filter((t) => t.ms >= announceAt);
+  for (const t of slow) {
+    lines.push(`  SLOW: ${t.phase} took ${human(t.ms)}${t.detail ? ` · ${t.detail.slice(0, 70)}` : ''}`);
   }
-  return lines.join('\n');
+
+  // ONE LINE for the transcript: the report is for the turn you wonder about, not every turn you read
+  // past. The phases are named (largest first) so a bottleneck is still visible at a glance; the full
+  // table is one keypress away.
+  const parts = rows.slice(0, 3).map(([phase, e]) => `${phase} ${human(e.ms)}`);
+  if (unaccounted > GAP_TOLERANCE_MS) parts.push(`unmeasured ${human(unaccounted)}`);
+  const brief = `timing ${human(session)} · ${parts.join(' · ')}`
+    + (slow.length ? ` · ${slow.length} slow` : '')
+    + ' — Ctrl+S for the breakdown';
+
+  const full = lines.join('\n');
+  lastReport = full;
+  return { brief, full };
 }

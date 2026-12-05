@@ -1,0 +1,5 @@
+Not run: `{{COMMAND}}` would create Flutter's bare counter template. For a new Flutter app call the `scaffold` tool instead:
+
+  scaffold dir="{{DIR}}" type="flutter"
+
+It writes an app with auto_route (Home → Settings → Logs), a logger with searchable, shareable log files, colours and fonts in one constants file, tests, all platform folders, generated routes, AYIN.md and a first commit. Build what was asked on top of it. If the user explicitly asked for a plain `flutter create`, run the same command again and it will go through.

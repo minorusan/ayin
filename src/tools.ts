@@ -15,7 +15,6 @@ import type { Tool } from './tools/base.js';
 import { ensureToolRuntime } from './tool-wiring.js';
 import { discoverTools, extraToolDirs } from './tools/loader.js';
 import { isUnityProject } from './indulge/attributors/unity.js';
-import { isArduinoProject } from './tools/arduino-explain.js';
 import { activeContextTokens, toolCallInstructions, toolMode } from './llm/manager.js';
 
 export { cancelActiveToolExecution } from './tools/lib.js';
@@ -221,7 +220,7 @@ export function getAllTools(): Tool[] {
  *
  * What stays is what a turn that reads, edits and verifies actually reaches for, plus the two the
  * operator has called load-bearing: `subagent` (how ayin does anything at depth) and `corpus_search`
- * (ayin is built for RAG). What goes is the domain furniture — Unity prefabs, Arduino, Jira, diagrams —
+ * (ayin is built for RAG). What goes is the domain furniture — Unity prefabs, Jira, diagrams —
  * which on a Python bug is ~2,370 tokens of schema describing tools the turn will never call, and the
  * search tools `bash` already subsumes (`grep` alone is 635 tokens, three times `bash`).
  *
@@ -254,7 +253,7 @@ export function isLeanTools(): boolean { return leanTools; }
  *
  * Deliberately NOT the executor's project detection, which is about how to build and test a thing and
  * costs a directory walk. This answers a much smaller question — is there an `Assets/` beside a
- * `ProjectSettings/`, is there an `.ino` — and it answers it once per process, because the working
+ * `ProjectSettings/` — and it answers it once per process, because the working
  * directory of a session does not change under it.
  */
 let kinds: Set<string> | null = null;
@@ -265,10 +264,6 @@ function projectKinds(): Set<string> {
   try {
     if (isUnityProject(root)) kinds.add('unity');
   } catch { /* an unreadable cwd is "no idea", which offers everything */ }
-  try {
-    // Shallow: this runs before the first model call of every session, in whatever cwd it was started.
-    if (isArduinoProject(root, 2)) kinds.add('arduino');
-  } catch { /* same */ }
   return kinds;
 }
 

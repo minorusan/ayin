@@ -188,7 +188,7 @@ export interface ActionablePlanInput {
  * ON unless the operator says otherwise — `AYIN_PLAN_GRAPH=0` is the way back to the prose document.
  *
  * It shipped off by default for one release, because the prose document was what every existing install
- * and the Arduino benchmark measured, and the shape of a plan is not a thing to change under an operator
+ * and benchmark measured, and the shape of a plan is not a thing to change under an operator
  * without asking. Asked, and answered: a plan a program can reject is the better default, and the `=0`
  * escape hatch is the same shape as `AYIN_PLAN=0` and `AYIN_QA=0` — one env var, one meaning.
  */

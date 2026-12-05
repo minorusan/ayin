@@ -118,7 +118,7 @@ file undermines the claim, not part of it. The label still names which file move
 ## The two hooks — where project types plug in
 
 ayin is language-agnostic by construction, which is right for the loop and wrong for knowledge. A
-Unity repo and an Arduino sketch know things about themselves that no generic parser will derive, and
+Unity repo and a Flutter app know things about themselves that no generic parser will derive, and
 baking either into the core would make the core a liar about the other.
 
 So there are exactly two extension points, and the split between them is a **cost decision**:

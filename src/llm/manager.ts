@@ -780,7 +780,7 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
   span?.set('ayin.purpose', purpose);
   span?.set('ayin.tool_mode', declared ? 'native' : 'prompt');
   span?.input(messages);
-  if (effModelId) span?.root().set('ayin.model', effModelId);
+  if (effModelId) { span?.root().set('ayin.model', effModelId); span?.root().tag(effModelId); }
   span?.root().set('ayin.provider', provider.name);
   try {
     let reply = stripLeakedReasoning(await narrateWait('thinking', async () => {

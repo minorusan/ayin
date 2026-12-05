@@ -83,6 +83,8 @@ export function newTurnState() {
     unwrittenClaimNudges: 0,
     /** "I'll rewrite that now." — announced, never acted. One nudge; see src/announced.ts. */
     announcedNudges: 0,
+    /** A hand-run `flutter create` for a new app, redirected to `scaffold` once. See src/new-project-guard.ts. */
+    scaffoldRedirects: 0,
     /** "Let me write the report." — answered once, then let through. See the discard branch below. */
     reportNudges: 0,
     // Did this turn actually DO anything? A turn that ran a tool has produced something the operator

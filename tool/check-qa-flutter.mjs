@@ -12,7 +12,7 @@
  *
  * What this pins:
  *   · a Flutter project selects `qa/flutter`, not `qa/base` — the whole point, since base hard-fails
- *     on a README rule written for the Arduino scaffold
+ *     on a README rule written for another project type's scaffold
  *   · `factsOnly`, so no criteria are derived and no judge is consulted
  *   · the analyzer's line format parses, and SEVERITY is what separates "does not compile" from lint
  *   · one widget per file · the file named after its widget · lower_snake_case · a reusable widget

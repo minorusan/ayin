@@ -6,9 +6,7 @@
  *   BASELINE (deterministic) — the operator's standing bar, derived from which KINDS of file the
  *   turn touched. These are not negotiable and not invented by a model: UI is never allowed to look
  *   like an MVP, a webview must actually be reachable from another machine, code keeps one
- *   responsibility per module, a project carries a README, markdown uses the format's range, an
- *   Arduino sketch is named the way the toolchain REQUIRES (not the way a reviewer's instinct guesses),
- *   and wiring is explained with the rendered diagram, not prose describing pins.
+ *   responsibility per module, a project carries a README, and markdown uses the format's range.
  *
  *   INTENT (one LLM call) — what THIS user asked for across the session, distilled from their own
  *   prompts. The model that writes these has NOT seen the artifacts, on purpose: a judge shown the
@@ -33,7 +31,7 @@ import type { ChangedFile } from './probes.js';
  */
 const qaPrompts = promptsService.register('qa', packagePath('prompts', 'qa')).bundle;
 
-export type Dimension = 'ui' | 'webview' | 'code' | 'docs' | 'api' | 'arduino' | 'arduino-wiring' | 'intent';
+export type Dimension = 'ui' | 'webview' | 'code' | 'docs' | 'api' | 'intent';
 
 export interface Criterion {
   id: string;
@@ -45,11 +43,8 @@ export interface Criterion {
 /**
  * Which bars apply, from what the turn actually touched.
  *
- * PROJECT-TYPE BARS ARE NOT DECIDED HERE ANY MORE. The Arduino criteria used to be reached through
- * two extra dimensions computed from a file-shape probe; they are now owned by the Arduino QA
- * executor (`executors/qa/arduino`), which selects them from its own deterministic facts — it knows
- * whether a diagram was actually produced and whether a compiler actually ran, and this function
- * cannot. What is left here is genuinely file-kind-driven and applies to every project type.
+ * PROJECT-TYPE BARS ARE NOT DECIDED HERE. They belong to the project type's QA executor, which knows
+ * from its own deterministic facts whether a compiler actually ran; this function cannot. What is left here is genuinely file-kind-driven and applies to every project type.
  */
 export function dimensionsOf(
   files: ChangedFile[],
@@ -78,12 +73,6 @@ const BASELINE: Array<{ id: string; dimension: Dimension; prompt: string; auto: 
   { id: 'code-readme', dimension: 'code', prompt: 'baselineCodeReadme', auto: true },
   { id: 'api-researched', dimension: 'api', prompt: 'baselineApiResearched', auto: true },
   { id: 'docs-rich', dimension: 'docs', prompt: 'baselineDocsRich', auto: true },
-  // Requested BY ID from the Arduino QA executor, never by file shape — see `dimensionsOf` above.
-  { id: 'arduino-sketch-naming', dimension: 'arduino', prompt: 'baselineArduinoSketchNaming', auto: false },
-  { id: 'arduino-quality', dimension: 'arduino', prompt: 'baselineArduinoQuality', auto: false },
-  { id: 'arduino-wiring-diagram', dimension: 'arduino-wiring', prompt: 'baselineArduinoWiringDiagram', auto: false },
-  { id: 'arduino-deliverables', dimension: 'arduino', prompt: 'baselineArduinoDeliverables', auto: false },
-  { id: 'arduino-compiles', dimension: 'arduino', prompt: 'baselineArduinoCompiles', auto: false },
 ];
 
 /** Every criterion id the baseline can serve — used by the prompt gate and by `/executors`. */

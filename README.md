@@ -187,8 +187,7 @@ Those live in `~/.ayin-cli/prompts.json`, outside any repo, and are read fresh o
 
 | Optional — absent, the feature simply isn't there | |
 |---|---|
-| `plantuml` | `diagram`, `arduino_diagram`, and rendering a design |
-| `arduino-cli` | compiling/uploading sketches |
+| `plantuml` | `diagram`, and rendering a design |
 | a SearXNG instance | web search prefers it; DuckDuckGo is the keyless default |
 | a Jira token | `/jira` — your current sprint, asked in plain words |
 | a Sentry token | `/sentry` — what is failing in production, asked in plain words |
@@ -267,9 +266,7 @@ ayin's loop calls these tools (each is a unique name; the model invokes them by 
 | `web_search` | DuckDuckGo in-process, reads the top pages, reports rate-limiting as rate-limiting | — |
 | `naama` | Author a design as facts, one line each; check it is implementable; render it | `render` needs plantuml |
 | `entangle` | Bind the code to a design — a write that breaks it does not land | — |
-| `arduino_db` | Look up a component from a shipped catalogue — keyword search, no network | — |
 | `diagram` | A PlantUML diagram, validated in a loop until it really parses | plantuml |
-| `arduino_diagram` | A wiring diagram grounded in the real sketch and the component catalogue | plantuml |
 | `jira` | Ask about your current sprint in plain words — a connector with its own agentic loop; a ticket key in the question is read directly | a Jira token |
 | `jira_ticket` | One ticket by key, in one request — no model, no loop, any sprint | a Jira token |
 | `sentry` | Ask what is breaking in production, in plain words — unresolved issues, ranked by frequency, with a stacktrace on request | a Sentry token |
@@ -452,10 +449,7 @@ doesn't slip past the gate just for being terse — that claim is reviewed befor
 2. **Acceptance criteria** are written *before* the changed files are looked at — a reviewer shown the
    answer first invents criteria the answer passes. Standing bars apply by file kind: UI is never left
    looking like an MVP; a webview is actually reachable from another machine; one responsibility per
-   module; a README exists and still matches; markdown uses the format's range; **an Arduino sketch is
-   named the way the toolchain requires — `Blinker/Blinker.ino`, never flagged as odd for matching its
-   own folder, since that match is what makes it build at all** — and wiring is shown with the
-   `arduino_diagram` tool below, not narrated in prose.
+   module; a README exists and still matches; markdown uses the format's range.
 3. **Probes** measure what reading can't: a real HTTP GET on loopback *and* on the LAN address, so
    "running but loopback-only" is caught — the failure that looks perfect on the machine that built it
    and is invisible from your phone. Plus README staleness, markdown richness, structural SRP signals.
@@ -532,11 +526,6 @@ for repair — up to 4 rounds. So a returned diagram always parses; a failing on
 Output lands next to your work (`<subject-slug>.puml` + a rendered `.svg`), and is opened in VS Code
 when the `code` CLI is on PATH — otherwise it's simply left in place and referenced by path.
 
-- **Arduino wiring is a separate tool, not this one.** Ask about wiring or a circuit and use
-  `/arduino-explain` (or let the agent call `arduino_diagram`) below — it draws per-pin, per-leg detail
-  grounded in your actual sketch code, which a generic diagram can't. The QA gate enforces it: a change
-  touching pins that only *narrates* the wiring, with no diagram referenced in the reply, is a failure
-  it will send back for a fix.
 - **Nothing leaves your machine.** PlantUML's public server would render in one HTTP call, but a
   diagram of your architecture is exactly what not to POST to a third party. Rendering is local;
   point `AYIN_PUML_SERVER` at your own PlantUML/Kroki instance if you want remote.
@@ -556,39 +545,6 @@ when the `code` CLI is on PATH — otherwise it's simply left in place and refer
 
 Env: `AYIN_PUML_BIN` · `AYIN_PUML_DIR` · `AYIN_PUML_RENDER` (`svg`|`png`|`0`) · `AYIN_PUML_OPEN`
 (`auto`|`0`).
-
-## `/arduino-explain` — teach me my own wiring
-
-`/arduino-explain` (and the agent-callable `arduino_diagram` tool, param `board: uno|nano`) draws one
-**validated PlantUML diagram** per sketch in the current project: one rectangle for the board with a
-nested rectangle per pin your code actually touches, one rectangle per real component with a nested
-rectangle per leg, and wires drawn as labeled arrows between exact pins — grounded in your sketch code
-and the `arduino_db` catalog, never a generic or invented circuit. Written as a validated `.puml` +
-rendered `.svg` (an editable vector — drag components apart in Inkscape/draw.io, not a flattened
-picture) and opened in VS Code if the `code` CLI is on PATH.
-
-Early-returns with a clear reason if the current directory isn't an Arduino project (no `.ino`/`.pde`
-sketch, no `platformio.ini`/`sketch.yaml`). A README at the project root is fed in as extra context when
-present, but its absence never blocks generation — a beginner's first sketch usually doesn't have one yet.
-
-The explanations come from **`arduino_db`**, a shipped reference catalog of ~28 common starter-kit parts
-(LEDs, buttons, servos, sensors, displays, drivers, ICs) with a keyword/alias search over it —
-deliberately **not** a RAG pipeline; the catalog is small enough that a keyword scorer answers "what is
-this and how do I wire it" exactly as well as a vector search would, with none of the moving parts. The
-agent can also call `arduino_db` directly while writing or explaining Arduino code, same discipline as
-looking up a third-party API instead of recalling it from memory.
-
-Pin usage is extracted by regex (`pinMode`/`digitalWrite`/`digitalRead`/`analogWrite`/`analogRead`/
-`attachInterrupt`, plus `.attach(pin)` for `Servo.h` — a servo sketch never calls `pinMode`/`digitalWrite`
-on its own pin at all, so without that second pattern a servo-only project would report zero pins for
-its one actual actuator), then ONE grounded LLM call maps the real pins to real `arduino_db` component
-ids — never invents one outside the catalog; an unmatched pin still gets an honest "no catalog match"
-rectangle rather than being dropped.
-
-**Passing Arduino QA on a turn that touched a sketch regenerates (overwrites) that sketch's
-`.wiring.puml`/`.svg` automatically** — a wiring change that just cleared QA but left a stale diagram
-behind would defeat the point of a *teaching* tool. Not opened in an editor for you automatically there;
-only the explicit `/arduino-explain` command (or an agent-initiated `arduino_diagram` call) does that.
 
 ## `/explain <feature>` — the story of a feature, in plain prose
 
@@ -894,10 +850,10 @@ what hijacks a terminal's own selection. Scroll with **PgUp/PgDn** or **Shift+�
 have the wheel, `/set mouse on` (or `AYIN_MOUSE=1`) turns on wheel events only; nothing becomes
 clickable, and Shift+drag then selects in terminals that implement the bypass.
 
-**Tracing.** `AYIN_TRACE=on` sends each turn as an OpenTelemetry trace — model calls with prompt,
+**Tracing.** `ayin -t` (or `AYIN_TRACE=on`) sends each turn as an OpenTelemetry trace — model calls with prompt,
 reply and tokens, tool calls with arguments and output — to Langfuse (set `LANGFUSE_PUBLIC_KEY` and
 `LANGFUSE_SECRET_KEY`) or any OTLP receiver (`OTEL_EXPORTER_OTLP_ENDPOINT`). Off by default: a trace
-ships your code to that backend. See ARCHITECTURE "Tracing".
+ships your code to that backend. Traces are tagged with the model, to filter by it. See ARCHITECTURE "Tracing".
 
 See [`SETUP.md`](SETUP.md) for the full list of tunables.
 

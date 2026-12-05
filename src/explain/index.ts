@@ -14,7 +14,7 @@
  * an explicit opt-in, not bundled unconditionally into every `/explain` call.
  *
  * PIPELINE — deterministic gathering feeds ONE synthesis call, same "evidence before opinion" shape
- * `qa/` and `arduino-explain.ts` already use:
+ * `qa/` already uses:
  *
  *   exploreExecute (reused verbatim, `plan/index.ts`'s exact call shape — an agentic loop, real GPU time)
  *   → extractExistingPaths (pure: which of explore's mentioned paths are real files)

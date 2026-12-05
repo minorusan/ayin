@@ -26,13 +26,6 @@
  * resolves those at render time — reading local files or fetching URLs into the image — which is a
  * neat exfiltration path for anything that can influence the model's output.
  *
- * ARDUINO WIRING DOES NOT LIVE HERE. This tool used to have a keyword-triggered "wiring mode"
- * (`isWiringRequest`, rendering ASCII instead of an image) with NO grounding at all — it never
- * imported arduino-db, so a "wiring" request just got a generic, ungrounded PlantUML diagram of
- * whatever the model imagined. That mode is gone; `arduino_diagram` (`tools/arduino-diagram.ts`)
- * replaces it — grounded in the real sketch's pins and the real component catalog, rendered as a
- * board+component rectangle diagram, not ASCII.
- *
  * Env: AYIN_PUML_BIN (default `plantuml`) · AYIN_PUML_DIR (default cwd) · AYIN_PUML_RENDER
  * (svg|png|0, default svg) · AYIN_PUML_SERVER (opt-in) · opening is decided by editor.ts
  * (AYIN_EDITOR_OPEN=present|always|never, default present — see there) ·

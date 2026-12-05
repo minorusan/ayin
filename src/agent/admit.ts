@@ -9,6 +9,7 @@ import { getTool, modelTools } from '../tools.js';
 import { addMessage, setAgentStatus, formatToolResultForChat, formatToolCallForChat } from '../ui.js';
 import { log } from '../log.js';
 import { grepRewrite } from '../bash-to-grep.js';
+import { newProjectCommand } from '../new-project-guard.js';
 import { lostNudge, noteCall } from '../lost.js';
 import { deniedWithoutAsking, checkPermission } from '../permissions.js';
 import { artifactFor, readArtifact } from '../artifacts.js';
@@ -75,6 +76,25 @@ export async function admitToolCall(turn: TurnState, c: RoundCtx, tcIdx: number,
       log('INFO', 'bash_rewritten_to_grep', { from: params.command.slice(0, 120), pattern: rw.params.pattern });
       name = 'grep';
       params = rw.params;
+    }
+  }
+  /**
+   * A NEW FLUTTER APP GOES THROUGH `scaffold`, once. Measured: `flutter create` by hand produced the
+   * counter template while the tool that writes the routed, logged app sat in the catalogue unused.
+   * Refused once per turn with the exact call to make; repeated, it runs. See src/new-project-guard.ts.
+   */
+  if (name === 'bash' && typeof params.command === 'string' && turn.scaffoldRedirects < 1 && getTool('scaffold')) {
+    const hit = newProjectCommand(params.command, typeof params.cwd === 'string' && params.cwd ? params.cwd : process.cwd());
+    if (hit) {
+      turn.scaffoldRedirects++;
+      setAgentStatus('');
+      const msg = getPrompt('scaffoldRedirect', { COMMAND: params.command.slice(0, 160), DIR: hit.dir });
+      addMessage('system', 'flutter create → use the scaffold tool (asked once)');
+      log('INFO', 'flutter_create_redirected', { dir: hit.dir });
+      pushToWindow('assistant', textPrefix ? `${textPrefix}\n[Called bash]` : '[Called bash]');
+      noteRanCall('bash', params.command.slice(0, 80), false, msg);
+      pushToWindow('user', renderToolResult(msg));
+      return 'next';
     }
   }
   const tool = getTool(name);

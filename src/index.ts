@@ -88,6 +88,7 @@ function rejectUnknownFlags(): void {
     '-p', '--prompt', '--non-interactive',              // headless; these take a value
     '--full', '--debug', '--dangerously-skip-permissions', '--thinking', '--transcribe',
     '--disallow-subagents', '--allow-parallel-subagents', '--postmortem', '--arbiter',
+    '-t', '--trace',
     '--help', '-h', '--version', '-v',
   ]);
   const TAKES_VALUE = new Set(['-p', '--prompt', '--non-interactive']);
@@ -108,6 +109,37 @@ function rejectUnknownFlags(): void {
 }
 
 rejectUnknownFlags();
+
+/**
+ * `-t` / `--trace` is `AYIN_TRACE=on` for this launch — set in the ENVIRONMENT, so every subagent and
+ * child process this session spawns traces too. Bare launch only: a subcommand owns its own flags.
+ *
+ * An explicit ask that cannot be honoured REFUSES TO START. `AYIN_TRACE=on` without a target only logs
+ * `trace_unconfigured`; here the operator typed the flag to see traces, and a session that silently
+ * sends none looks exactly like one whose traces are just slow to appear. The usual cause on Windows:
+ * keys written with `setx` reach only terminals opened AFTER it ran.
+ */
+async function applyTraceFlag(): Promise<void> {
+  const args = process.argv.slice(2);
+  if (args.length === 0 || !args[0].startsWith('-')) return;
+  const valued = new Set(['-p', '--prompt', '--non-interactive']);
+  let asked = false;
+  for (let i = 0; i < args.length; i++) {
+    if (valued.has(args[i])) { i++; continue; }        // a prompt that happens to read "-t" is a prompt
+    if (args[i] === '-t' || args[i] === '--trace') asked = true;
+  }
+  if (!asked) return;
+  process.env.AYIN_TRACE = 'on';
+  const { traceEnabled } = await import('./trace.js');
+  if (traceEnabled()) return;
+  process.stderr.write(
+    'ayin: -t asked for tracing, but no trace target is configured.\n' +
+    '      Set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY (optional LANGFUSE_BASE_URL),\n' +
+    '      or OTEL_EXPORTER_OTLP_ENDPOINT. Keys saved with setx appear only in a NEW terminal.\n',
+  );
+  process.exit(2);
+}
+await applyTraceFlag();
 
 // Returns only when ayin has a model to talk to; exits the process otherwise.
 await preflight();

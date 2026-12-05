@@ -29,23 +29,19 @@ import type {
 import { PROJECT_TYPES } from './types.js';
 
 import { basePlanExecutor } from './plan/base/index.js';
-import { arduinoPlanExecutor } from './plan/arduino/index.js';
 import { greenfieldPlanExecutor } from './plan/greenfield/index.js';
 import { nodePlanExecutor } from './plan/node/index.js';
 import { flutterPlanExecutor } from './plan/flutter/index.js';
 import { unityPlanExecutor } from './plan/unity/index.js';
 import { baseQaExecutor } from './qa/base/index.js';
-import { arduinoQaExecutor } from './qa/arduino/index.js';
 import { unityQaExecutor } from './qa/unity/index.js';
 import { nodeQaExecutor } from './qa/node/index.js';
 import { flutterQaExecutor } from './qa/flutter/index.js';
 import { basePresentExecutor } from './present/base/index.js';
-import { arduinoPresentExecutor } from './present/arduino/index.js';
 
 /** `<kind>/<id>` → the object that implements it. The only place code and config are joined. */
 const INSTANCES: Record<string, AnyExecutor> = {
   'plan/base': basePlanExecutor,
-  'plan/arduino': arduinoPlanExecutor,
   // TWO GREENFIELD HANDLERS, AND THEY DO NOT OVERLAP — see the config files, which is where the
   // answer has to be readable. `plan/greenfield` owns python and unity; `plan/node` owns node. Both
   // were written for the same complaint (an empty directory gets a README and nothing else) on two
@@ -66,7 +62,6 @@ const INSTANCES: Record<string, AnyExecutor> = {
   // there is still exactly one owner of project creation.
   'plan/unity': unityPlanExecutor,
   'qa/base': baseQaExecutor,
-  'qa/arduino': arduinoQaExecutor,
   'qa/unity': unityQaExecutor,
   'qa/node': nodeQaExecutor,
   // Flutter's gate is `flutter analyze` (the project's own lint set), its own test suite, and two
@@ -74,7 +69,6 @@ const INSTANCES: Record<string, AnyExecutor> = {
   // annotated screen is actually routed. factsOnly, like unity and node — see qa/flutter/index.ts.
   'qa/flutter': flutterQaExecutor,
   'present/base': basePresentExecutor,
-  'present/arduino': arduinoPresentExecutor,
 };
 
 const KINDS: ExecutorKind[] = ['plan', 'qa', 'present'];

@@ -30,23 +30,21 @@
  *   0. DETECT   — which KIND of project this is, from the tree and (when the tree is empty) from the
  *      request itself. That choice selects the PLAN EXECUTOR for every step below; see
  *      `executors/detect.ts` and `executors/plan/`. It is recomputed every turn, because the working
- *      directory changes and a stale answer would plan a Unity project with Arduino rules.
+ *      directory changes and a stale answer would plan a Unity project with Flutter rules.
  *   1. SCAFFOLD (PREVIEWED) — deterministic file creation for the chosen project type, asked with
  *      `dryRun` so planning writes nothing. A README the project must have is a file operation rather
  *      than a criterion the agent is asked to remember and the QA gate spends a fix pass enforcing —
  *      but it lands when the operator approves, not while they are still reading. See
  *      `applyPlanScaffold` and `plan/approval.ts`.
  *   2. SURVEY   — what this project is, what it can serve, how it can be observed — IN ITS OWN TERMS.
- *      The generic survey talks about HTTP servers, bundlers and logger modules; on an Arduino sketch
+ *      The generic survey talks about HTTP servers, bundlers and logger modules; on a Unity project
  *      every one of those is wrong in a way that steers the plan toward work the project does not
  *      need. The executor decides what a survey of its project type says.
  *   3. API RESEARCH — MANDATORY when a third-party API is involved: its CURRENT shape, off the web,
  *      because that is the one thing a model must never answer from memory (see `researchApis`).
- *   4. DOMAIN GROUNDING — the executor's shipped reference material (for Arduino: the component
- *      catalog), so real-world facts come from a reviewed file rather than from recall. This is now
- *      keyed off the DETECTED project type, which is what finally makes it work on the turn that
- *      CREATES the project — the old `isArduinoProject(root)` check needed an `.ino` to already
- *      exist, so grounding was withheld on exactly the turn that needed it most.
+ *   4. DOMAIN GROUNDING — the executor's shipped reference material, so facts come from a
+ *      reviewed file rather than from recall. Keyed off the DETECTED project type, so it works on the
+ *      turn that CREATES the project, when nothing is on disk yet.
  *   5. EXPLORE  — the context around the problem: what already exists, who calls it, what it assumes.
  *      Skipped entirely for a greenfield project: two agentic loops over an empty directory can only
  *      report "nothing found". Once the job has PHASES, one further call per phase is spent from a
@@ -57,7 +55,7 @@
  *   7. GAPS     — what is still unknown or undecided, named rather than guessed at.
  *   8. FILES    — the key files to change, with the change outlined per file.
  *   9. OBSERVABILITY — how work in THIS kind of project is watched working: a logger module and an
- *      env switch in a service, Serial Monitor and `arduino-cli compile` in firmware.
+ *      env switch in a service, the in-app log view in a Flutter app.
  *
  * The document is written to `.ayin/plans/ayin-plan-<timestamp>.md` (or `AYIN_PLAN_DIR`) — on disk BEFORE
  * the agent starts, so a machine that dies mid-implementation leaves the thinking behind rather than
@@ -126,12 +124,12 @@ export interface PlanResult {
    * document, no file on disk. `awaiting` — the document exists and is on disk, and the operator has
    * been asked; the turn ENDS here and their next message answers (see `plan/approval.ts`).
    *
-   * THE SECOND MODE EXISTS BECAUSE THE FIRST ONE IS EXPENSIVE AND WAS BEING SPENT ON BLINK. Making a
-   * triage veto yield to domain grounding fixed a real hole (a single-feature Arduino request got no
-   * component catalog, no PWM rule, no sketch-naming rule — and shipped a sketch that could not
-   * compile). But it fixed it by writing a full nine-section plan for "blink the built-in LED once per
-   * second": measured at 193s versus 48s, ~145s of it one long generation nobody needed. What that
-   * request needed was the four build-breaking rules, which cost nothing to inject — they are a
+   * THE SECOND MODE EXISTS BECAUSE THE FIRST ONE IS EXPENSIVE AND WAS BEING SPENT ON ONE-LINERS. Making
+   * a triage veto yield to domain grounding fixed a real hole (a single-feature request got none of
+   * its project type's build-breaking rules, and shipped code that could not compile). But it fixed it
+   * by writing a full nine-section plan for a one-line request: measured at 193s versus 48s, ~145s of
+   * it one long generation nobody needed. What that request needed was the build-breaking rules,
+   * which cost nothing to inject — they are a
    * deterministic string.
    *
    * So the two purposes are separated. Triage says complex, or the user said `/planthis` → a plan.
@@ -150,8 +148,8 @@ export interface PlanResult {
    *
    * Measured: on the grounding path the scaffolded README stayed an untouched stub, because nothing
    * told the agent to fill it in — and a stub is WORSE than no file, since it satisfies "the README
-   * exists" while containing nothing. The diagram went missing for the same reason: the plan used to
-   * carry "run arduino_diagram" as a step.
+   * exists" while containing nothing. Anything else the plan carried as a step went missing the
+   * same way.
    */
   deliverables?: string;
   /**
@@ -558,7 +556,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
   // SESSION TOGGLE. It made sense when plan mode was implicitly available on every turn: a length
   // proxy kept a cheap triage call off ordinary conversation. But an operator who has explicitly
   // typed `/plan` has already said "plan my work this session", and then watched a 150-character
-  // request — "create an Arduino project that cycles an RGB LED, button toggles it" — sail straight
+  // request — "create a Flutter app with a timer screen and a settings toggle" — sail straight
   // past the gate with no plan and no explanation, because it was not two thousand characters long.
   // A request being short is not evidence that it is simple; it is evidence that it is well phrased.
   //
@@ -672,9 +670,8 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
     // and a plan is where those get stated before any code is written. Triage does not know that: it
     // asks "is this several features wearing one paragraph", and for "build a reaction timer" the
     // honest answer is no. Observed in a benchmark run — that exact request was vetoed with
-    // "single-feature request (255 chars)", so the Arduino block never reached the model at all: no
-    // component catalog, no PWM-pin rule, no sketch-naming rule. It then shipped a sketch whose
-    // filename did not match its folder and therefore could not compile. One feature, three facts it
+    // "single-feature request (255 chars)", so the project type's reference block never reached the
+    // model at all, and it shipped code that broke a rule that block states. One feature, facts it
     // needed and did not get.
     //
     // So a veto is only honoured when this project type brings nothing extra to ground in. Computed
@@ -753,9 +750,8 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
     setActivityDetail('surveying the project');
     // `ctx` and `executor` were resolved above the triage veto — the veto needs to consult whether
     // this project type has domain grounding. Detection is from the REQUEST as well as the tree, which
-    // is what makes it work on the turn that CREATES the project: every Arduino hook used to key off
-    // `isArduinoProject(root)`, which needs an `.ino` to already exist, so the catalog was withheld
-    // exactly when it mattered most. See executors/detect.ts.
+    // is what makes it work on the turn that CREATES the project, when nothing is on disk yet. See
+    // executors/detect.ts.
     log('INFO', 'plan_executor', { project: describeProject(ctx), executor: executor.config.id });
     card(PLAN_CARD.survey, PLAN_GLYPH.survey, `${describeProject(ctx)} → ${executor.config.id}`);
 
@@ -844,7 +840,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
 
     // `grounding` was resolved above the triage veto (it decides whether a veto applies at all). The
     // user's own words were the retrieval query — see `PlanExecutor.grounding`; retrieving rather than
-    // dumping the corpus is what keeps the Arduino catalog block at ~2.5k characters instead of 10.2k.
+    // dumping the corpus is what keeps the block to what the request is about.
     if (grounding) {
       card(PLAN_CARD.grounding, PLAN_GLYPH.grounding, `${ctx.type} reference material, not recall`);
     }

@@ -538,8 +538,11 @@ export class ChatLog {
         // line, every `/set` confirmation and every "not configured, run X" instruction were all but
         // invisible. A notice nobody can read is not quiet, it is missing. Quietness comes from the `·`
         // gutter and the lack of a speaker glyph; it does not need to come from contrast too.
+        // An `interim` notice (the end-of-turn timing line) is bleached like an interim reply: there to
+        // be found, not to be read — every turn's chatter must not compete with the answer above it.
+        const fg = msg.interim ? bleached(theme.subtle, INTERIM_BLEACH) : theme.subtle;
         wrapPlain(msg.content, usableCols() - GUTTER.length - 2).forEach((line, i) => {
-          lines.push(`${GUTTER}{${theme.subtle}-fg}${i === 0 ? '· ' : '  '}${line}{/}`);
+          lines.push(`${GUTTER}{${fg}-fg}${i === 0 ? '· ' : '  '}${line}{/}`);
         });
       }
     }

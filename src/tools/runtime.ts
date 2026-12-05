@@ -6,7 +6,7 @@
  *
  * A tool never reaches for the model. There is exactly ONE place in ayin that touches the provider
  * abstraction to generate — `llm/manager.ts` — and a tool must not be a second one. It used to be
- * three: `explore`, `diagram` and `arduino_explain` each imported `llmChat` from the manager, and each
+ * several: `explore` and `diagram` each imported `llmChat` from the manager, and each
  * import is a hard edge from a tool to ayin's source layout. Now the model arrives as a DELEGATE:
  * core hands this module one function at boot, tools call it, and nothing in `tools/` knows what a
  * provider is, that dialects exist, or that a GPU is being arbitrated somewhere.

@@ -223,7 +223,8 @@ Kill switches, when you want the behaviour gone for one run rather than tuned:
 ### Tracing (Langfuse / OpenTelemetry)
 
 Off by default. A trace carries prompts, file contents and command output to the backend, so keys alone
-never enable it — `AYIN_TRACE=on` does.
+never enable it — `AYIN_TRACE=on` or the launch flag `ayin -t` does. Each trace is tagged with the
+model that answered, so the Langfuse Traces table filters by model (Tags, or Metadata `model`).
 
 | Env var | Meaning | Default |
 |---|---|---|
@@ -278,9 +279,8 @@ Configured, it is tried first and DuckDuckGo becomes the fallback. Unconfigured,
 
 The tools that need something extra, and what each absence costs:
 
-- **`diagram`, `arduino_diagram`, and `naama op=render`** — need [plantuml](https://plantuml.com) on PATH.
+- **`diagram` and `naama op=render`** — need [plantuml](https://plantuml.com) on PATH.
   Without it a design is still authored and still enforced; only the picture is missing.
-- **`arduino_db`** works offline against a shipped catalogue — nothing to install.
 - **Update check** — passive, and only ever asks a NON-public registry (`AYIN_UPDATE_REGISTRY`, or npm's
   own configured registry when that is not public npmjs). A fresh clone with neither contacts nothing.
   `AYIN_UPDATE_CHECK=0` turns it off entirely.

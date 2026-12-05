@@ -135,7 +135,6 @@ export const HELP: HelpEntry[] = [
     tip: 'git push/pull/checkout stay gated, and with prompts off they are denied rather than allowed.',
   },
   { name: '/disentangle', kind: 'command', section: 'Code', short: 'Drop the entangle constraint for this session' },
-  { name: '/arduino-explain', kind: 'command', section: 'Code', short: 'Explain an Arduino sketch and regenerate its diagram' },
 
   // ── the corpus ─────────────────────────────────────────────────────────────────
   {
@@ -274,6 +273,7 @@ export const HELP: HelpEntry[] = [
   { name: 'ayin -p', kind: 'cli', section: 'From your shell', short: 'Headless: ayin -p "<task>". Auto-approves writes and shell — run it on a tree you can revert' },
   { name: 'ayin debug', kind: 'cli', section: 'From your shell', short: 'ayin debug [dir] — the same bundle without the TUI, for a run nobody was sitting in front of' },
   { name: 'ayin --debug', kind: 'cli', section: 'From your shell', short: 'Start the TUI with /debug already applied — the bundle path exists before anything goes wrong' },
+  { name: 'ayin --trace', kind: 'cli', section: 'From your shell', short: '-t for short: trace this launch to Langfuse or any OpenTelemetry receiver, each trace tagged with its model' },
   { name: 'ayin --full', kind: 'cli', section: 'From your shell', short: 'Everything on for this launch: debug bundle, QA session, permission gate skipped — push/pull still refuse' },
   {
     name: 'ayin --postmortem', kind: 'cli', section: 'From your shell',

@@ -129,6 +129,8 @@ interface SpanRec {
   input?: string;
   output?: string;
   error?: string;
+  /** Labels a receiver can FILTER traces by — the model ids that answered this turn, in order. */
+  tags?: string[];
 }
 
 export interface SpanHandle {
@@ -136,11 +138,13 @@ export interface SpanHandle {
   input(value: unknown): void;
   output(value: unknown): void;
   fail(message: string): void;
+  /** Add a filterable label (deduplicated). Meaningful on the root: Langfuse shows trace tags only. */
+  tag(value: string): void;
   /** The turn this span belongs to — a model or tool span uses it to label the whole trace. */
   root(): SpanHandle;
 }
 
-const NOOP: SpanHandle = { set() {}, input() {}, output() {}, fail() {}, root: () => NOOP };
+const NOOP: SpanHandle = { set() {}, input() {}, output() {}, fail() {}, tag() {}, root: () => NOOP };
 
 const als = new AsyncLocalStorage<SpanRec>();
 
@@ -167,6 +171,7 @@ function handle(rec: SpanRec): SpanHandle {
     input(value) { rec.input = text(value); },
     output(value) { rec.output = text(value); },
     fail(message) { rec.error = message; },
+    tag(value) { if (value && !(rec.tags ??= []).includes(value)) rec.tags.push(value); },
     root: () => (rec.root === rec ? handle(rec) : handle(rec.root)),
   };
 }
@@ -224,12 +229,17 @@ function encodeAttrs(rec: SpanRec, flavor: Flavor): OtlpAttr[] {
       if (rec.output !== undefined) a['langfuse.trace.output'] = rec.output;
       a['langfuse.trace.name'] = rec.name;
       if (typeof a['session.id'] === 'string') a['langfuse.session.id'] = a['session.id'];
+      if (rec.tags?.length) a['langfuse.trace.tags'] = rec.tags;
+      // Metadata keys are filterable too, and a tag list cannot say WHICH label is the model.
+      if (typeof a['ayin.model'] === 'string') a['langfuse.trace.metadata.model'] = a['ayin.model'];
+      if (typeof a['ayin.provider'] === 'string') a['langfuse.trace.metadata.provider'] = a['ayin.provider'];
     }
     if (rec.error) a['langfuse.observation.level'] = 'ERROR';
   } else {
     a['openinference.span.kind'] = rec.kind === 'generation' ? 'LLM' : rec.kind === 'tool' ? 'TOOL' : rec.kind === 'agent' ? 'AGENT' : 'CHAIN';
     if (rec.input !== undefined) a['input.value'] = rec.input;
     if (rec.output !== undefined) a['output.value'] = rec.output;
+    if (rec.tags?.length) a['tag.tags'] = rec.tags;
   }
   return Object.entries(a).map(([key, v]) => ({ key, value: otlpValue(v) }));
 }

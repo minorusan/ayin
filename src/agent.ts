@@ -23,6 +23,7 @@
  */
 
 import { formatTurnTimings, resetTurnTimings } from './timing.js';
+import { HEADLESS } from './ui/headless.js';
 import { resetUsageBaseline } from './llm/manager.js';
 import { addMessage, setAgentState } from './ui.js';
 import { resetSkepticRun } from './skeptic-pass.js';
@@ -80,8 +81,12 @@ export async function runAgent(userInput: string): Promise<void> {
      * tally in it.
      */
     setAgentState('idle');
+    // The TUI shows one faint line (full table in Ctrl+S); headless has no Ctrl+S, so it gets the table.
     const tally = formatTurnTimings();
-    if (tally) addMessage('system', tally);
+    if (tally) {
+      if (HEADLESS) addMessage('system', tally.full);
+      else addMessage('system', tally.brief, { interim: true });
+    }
     // Capped: a slow tracing backend costs the turn at most this, and the spool keeps what is unsent.
     await flushTraces(3_000).catch(() => {});
   }

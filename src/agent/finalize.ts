@@ -1,6 +1,6 @@
 /**
  * An accepted answer, on its way out: printed (or handed to Presenter), checked by QA and the skeptic,
- * required project artifacts regenerated, and the headless handoff written.
+ * and the headless handoff written.
  */
 
 import { renderToolResult } from '../llm/manager.js';
@@ -10,7 +10,6 @@ import { log } from '../log.js';
 import { getPrompt } from '../prompts.js';
 import { qaShouldRun, qaGate, qaShowCard, shouldRunQaThisTurn, qaPreparedUnits } from '../qa/index.js';
 import { shouldRunSkepticThisTurn, skepticCard, skepticPass } from '../qa/skeptic.js';
-import { regenerateTouchedDiagrams } from '../arduino-diagram-regen.js';
 import { presenterPass, shouldRunPresenterThisTurn } from '../presenter/index.js';
 import { renderHandoff, stageAndOpenForPresentation } from '../presenter/handoff.js';
 import { st } from './state.js';
@@ -233,14 +232,6 @@ export async function finalizeAnswer(turn: TurnState, c: RoundCtx): Promise<Flow
           return 'continue';
         }
 
-        // The wiring diagram used to be regenerated HERE, after a passing verdict. That ordering
-        // was the bug: the `arduino-wiring-diagram` criterion asks whether a rendered `.wiring.puml`
-        // exists, so on pass 1 the judge was shown a project whose diagram had not been written
-        // yet, failed it, and spent an entire fix pass — two LLM calls plus another agent round —
-        // producing what this line was about to produce anyway. Artifact generation now happens in
-        // the QA executor's `prepare()`, BEFORE the judge reads anything (see
-        // executors/qa/arduino/index.ts), so the criterion is answerable on the first pass and the
-        // common case costs one pass instead of two.
       }
     }
   }
@@ -264,30 +255,6 @@ export async function finalizeAnswer(turn: TurnState, c: RoundCtx): Promise<Flow
   if (!st.interrupted && gate.run && skepticWantsToRun) {
     const result = await skepticPass(getGoal() || st.currentGoal, textForQa, gate.files, process.cwd(), () => st.interrupted);
     qaShowCard(skepticCard(result));
-  }
-
-  // ── required project-type artifacts, UNCONDITIONALLY ──────────────
-  // A REQUIRED DELIVERABLE MUST NOT DEPEND ON A CONDITIONAL GATE. The Arduino wiring diagram was
-  // produced in two places, both optional: the agent calling `arduino_diagram` itself, and the QA
-  // executor's `prepare()`. Measured: the same task scored 13/13 in one run and 10/13 in
-  // the next with no diagram at all, because the first run's PLAN listed "run arduino_diagram" as a
-  // step and the second run had no plan, while QA — the backstop — declined for an unrelated
-  // reason. Two conditional producers, both off, and a required file simply absent.
-  //
-  // Cheap and idempotent: `regenerateTouchedDiagrams` returns null unless a sketch is among this
-  // turn's changed files, and `isDiagramCurrent` skips any sketch whose diagram is already newer
-  // AND carries the tool's provenance stamp. So a question-answering turn costs nothing, a second
-  // pass over unchanged code costs nothing, and the one case that does spend a grounding call is
-  // the case where the deliverable is genuinely stale.
-  if (!st.interrupted && gate.files.length > 0) {
-    try {
-      const regen = await regenerateTouchedDiagrams(process.cwd(), gate.files, qaPreparedUnits());
-      if (regen && regen.results.length > 0) {
-        addMessage('system', `Wiring diagram: ${regen.results.map((r) => r.svgPath ?? r.pumlPath).join(', ')}`);
-      }
-    } catch (err) {
-      log('WARN', 'arduino_diagram_deliverable_failed', { error: err instanceof Error ? err.message : String(err) });
-    }
   }
 
   await writeHandoff('text_output', st.currentGoal, round, maxRounds);

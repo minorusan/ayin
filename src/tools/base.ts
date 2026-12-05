@@ -118,9 +118,9 @@ export interface Tool {
    * THE PROJECT KINDS THIS TOOL IS FOR. Omitted means every project, which is almost all of them.
    *
    * A tool the model can see is a tool it has to read and rule out, on every turn, forever. Measured:
-   * a session on a Unity repository called `arduino_db(query="rgb led")` to find out what it was, and
-   * reported the cost plainly — *"arduino_db is present in a Unity-only project; harmless, but a sign
-   * the toolset isn't scoped per project, so discovering which tools are relevant costs a turn."*
+   * a session on a Unity repository called a tool for another kind of project to find out what it
+   * was, and reported the cost plainly: the toolset was not scoped per project, so discovering which
+   * tools are relevant cost a turn.
    * Harmless is not free: it is prompt on every request and a wrong turn on some of them.
    *
    * WITHHELD FROM THE CATALOGUE, NOT FROM THE REGISTRY — the same bargain `naamah` already has.

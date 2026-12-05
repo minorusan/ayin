@@ -62,7 +62,20 @@ export const tool: Tool = {
       return answerCapability(question, modelTools().map((t) => ({ name: t.name, description: t.description })));
     }
     const topic = String(params.topic ?? '').trim();
-    return topic ? topicPage(topic) : plainPage();
+    if (!topic) return plainPage();
+    const page = topicPage(topic);
+    if (!page.startsWith('No help topic')) return page;
+    /**
+     * A TOOL IS A TOPIC TOO. Measured: a model that saw `scaffold` in its catalogue asked for
+     * `topic=scaffold`, got "No help topic", and fell back to `flutter create` from memory — so a
+     * question about the right tool produced the wrong project. Same lazy import as above.
+     */
+    const { modelTools } = await import('../../tools.js');
+    const want = topic.toLowerCase().replace(/^\//, '');
+    const t = modelTools().find((x) => x.name.toLowerCase() === want);
+    if (!t) return page;
+    const params_ = (t.parameters ?? []).map((p) => `  ${p.name}${p.required ? '' : '?'} — ${p.description}`);
+    return [`${t.name} — a tool you can call directly.`, '', t.description, '', ...(params_.length ? ['Parameters:', ...params_] : [])].join('\n');
   },
 };
 

@@ -159,5 +159,45 @@ console.log('\n— promising the REPORT is answered, not discarded: discarding i
     'and a reply that IS the report needs no nudge');
 }
 
+console.log('\n— necessity is a promise too: "I need to …" and then the turn ended —');
+{
+  // The reported miss. On an answering turn (every unclassified turn) a reply after tool calls is kept
+  // when `reportsRatherThanPromises` says so — and it said so for every one of these, ending the turn.
+  for (const t of [
+    'I read the router. I need to check how the guards are registered.',
+    'Now I need to look at the migration before changing anything.',
+    'Good, that compiles. I have to verify the caller as well.',
+    'The test still fails. We need to update the fixture.',
+    "OK. I’ll check the config next.",
+    "That's the shape of it. Let's look at the handler.",
+    'I should check whether the cache is invalidated.',
+    "I'm about to run the suite.",
+    'Понял. Мне нужно проверить конфиг.',
+    'Надо сначала посмотреть на роутер.',
+    // Verbatim from one real session, where each ended the turn and the operator had to type "Go on".
+    'Now I need to fix the stale test file — it references `MyApp` which no longer exists.',
+    'The test fails because `GoRouter` is async — the first frame renders nothing. I need to add a pump delay after `pumpWidget`.',
+    'I need to see the top of `main.dart` to find the settings button text.',
+    'I need to add the `flutter/material.dart` import to the test file since `Icons.settings` requires it.',
+  ]) {
+    ok(!reportsRatherThanPromises(t), `kept going, not accepted as the answer: ${JSON.stringify(t.slice(0, 50))}`);
+    ok(idle(t), `  → and nudged when nothing ran: ${JSON.stringify(t.slice(0, 40))}`);
+  }
+
+  // What must NOT fire: questions to the operator, requests for input, and prose that merely uses the words.
+  for (const t of [
+    'Do I need to restart the server for this to apply?',
+    'I need to know which environment you are deploying to.',
+    'I should note that the second handler is never registered at boot.',
+    'I must say the existing tests cover this well.',
+    'The leak is at src/pool.ts:88 — the handle is never released. I need to stress that it only happens under load.',
+    'The cache is invalidated on every write, so the stale read cannot come from there.',
+  ]) ok(reportsRatherThanPromises(t), `still an answer: ${JSON.stringify(t.slice(0, 52))}`);
+
+  // An anchor BEFORE the necessity means it delivered first, same rule as for "I will".
+  ok(reportsRatherThanPromises('The bug is at src/queue.ts:31 — the lock is released twice. I need to write a test for it next.'),
+    'a finding followed by "I need to …" is a finding with a note');
+}
+
 console.log(fails ? `\nannounced check: ${fails} FAILED` : '\nannounced check: all passed');
 process.exit(fails ? 1 : 0);

@@ -31,7 +31,7 @@
  * A scaffold that fails because a toolchain is missing is worse than one that says what to run.
  */
 
-import { execFile, execFileSync } from 'node:child_process';
+import { exec, execFile, execFileSync, execSync, type ExecFileOptions, type ExecFileSyncOptions, type ExecOptions, type ExecSyncOptions } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { log } from '../../../log.js';
 import type { Deliverable, ExecutorConfig, PlanExecutor, ProjectContext, ScaffoldOpts } from '../../types.js';
 import { dartName } from '../greenfield/files.js';
-import { greenfieldPlanExecutor } from '../greenfield/index.js';
+import { greenfieldPlanExecutor, greenfieldPrompts } from '../greenfield/index.js';
 
 const config: ExecutorConfig = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'config.json'), 'utf-8'),
@@ -68,16 +68,39 @@ const PUB_TIMEOUT_MS = 180_000;
 const CODEGEN_TIMEOUT_MS = 300_000;
 
 /**
- * The SDK's own name for itself, or null — and asked with `--version`, which is the only answer that
- * proves the binary runs rather than merely existing.
+ * A `.bat`/`.cmd` cannot be exec'd without a shell — Node refuses it outright since 18.20 / 20.12
+ * (CVE-2024-27980, `spawn EINVAL`). The Flutter SDK ships ONLY `flutter.bat` and `dart.bat` on Windows,
+ * so before this every call here failed there, silently: no platform folders, no `pub get`, no
+ * generated routes — a scaffold that did not compile and a log line nobody read.
  *
- * `.bat` is tried because that is what the Flutter SDK ships on Windows, where `execFile` without a
- * shell will not find a bare `flutter`.
+ * With `shell: true` Node joins the arguments with spaces and hands them to cmd.exe unescaped, so any
+ * argument cmd could split or interpret is quoted here. Paths are the only arguments that can carry a
+ * space; none of them carries a double quote.
+ */
+const needsShell = (bin: string): boolean => process.platform === 'win32' && /\.(bat|cmd)$/i.test(bin);
+const cmdQuote = (a: string): string => (/[\s"&|<>^()%!,;=]/.test(a) ? `"${a.replace(/"/g, '""')}"` : a);
+
+function sdkSync(bin: string, args: string[], opts: ExecFileSyncOptions): void {
+  // ONE pre-quoted command string, not an argument array with `shell: true` — that combination is
+  // deprecated (DEP0190) and Node prints the warning to stderr, i.e. across the TUI.
+  if (needsShell(bin)) execSync([bin, ...args].map(cmdQuote).join(' '), { ...opts, windowsHide: true } as ExecSyncOptions);
+  else execFileSync(bin, args, opts);
+}
+
+function sdkAsync(bin: string, args: string[], opts: ExecFileOptions, cb: (err: Error | null) => void) {
+  return needsShell(bin)
+    ? exec([bin, ...args].map(cmdQuote).join(' '), { ...opts, windowsHide: true } as ExecOptions, (e) => cb(e))
+    : execFile(bin, args, opts, (e) => cb(e));
+}
+
+/**
+ * The SDK's own name for itself, or null — and asked with `--version`, which is the only answer that
+ * proves the binary runs rather than merely existing. `.bat` is tried for Windows; see `needsShell`.
  */
 function sdkBin(name: 'flutter' | 'dart'): string | null {
   for (const bin of [name, `${name}.bat`]) {
     try {
-      execFileSync(bin, ['--version'], { timeout: 60_000, stdio: 'ignore' });
+      sdkSync(bin, ['--version'], { timeout: 60_000, stdio: 'ignore' });
       return bin;
     } catch { /* not this one */ }
   }
@@ -101,7 +124,7 @@ function generatePlatforms(dir: string, bin: string): string[] {
   const from = join(staging, name);
   const made: string[] = [];
   try {
-    execFileSync(bin, ['create', '--no-pub', '--project-name', name, '--platforms', PLATFORMS_ARG, from], {
+    sdkSync(bin, ['create', '--no-pub', '--project-name', name, '--platforms', PLATFORMS_ARG, from], {
       timeout: CREATE_TIMEOUT_MS, stdio: 'ignore',
     });
     for (const entry of [...PLATFORM_DIRS, '.metadata']) {
@@ -132,25 +155,47 @@ function generatePlatforms(dir: string, bin: string): string[] {
  * Never held onto — `unref` so a finished plan is not waiting on pub.dev — and every outcome is
  * logged, because from here on the only evidence is the log.
  */
-function startCodegen(dir: string, flutter: string, dart: string | null): void {
+function startCodegen(dir: string, flutter: string, dart: string | null, done?: (outcome: CodegenOutcome) => void): void {
+  const finish = (o: CodegenOutcome): void => { done?.(o); };
   log('INFO', 'scaffold_flutter_pub_get_start', { dir });
-  const pub = execFile(flutter, ['pub', 'get'], { cwd: dir, timeout: PUB_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (err) => {
+  const pub = sdkAsync(flutter, ['pub', 'get'], { cwd: dir, timeout: PUB_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (err) => {
     if (err) {
       log('WARN', 'scaffold_flutter_pub_get_failed', { dir, error: err.message.slice(0, 200) });
-      return;
+      return finish({ ok: false, step: 'flutter pub get', error: err.message.slice(0, 300) });
     }
     log('INFO', 'scaffold_flutter_pub_get_done', { dir });
     if (!dart) {
       log('WARN', 'scaffold_flutter_codegen_skipped', { dir, reason: 'no dart binary on PATH' });
-      return;
+      return finish({ ok: false, step: 'dart run build_runner build', error: 'no dart binary on PATH' });
     }
-    const gen = execFile(dart, ['run', 'build_runner', 'build'], { cwd: dir, timeout: CODEGEN_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (genErr) => {
-      if (genErr) log('WARN', 'scaffold_flutter_codegen_failed', { dir, error: genErr.message.slice(0, 200) });
-      else log('INFO', 'scaffold_flutter_codegen_done', { dir });
+    const gen = sdkAsync(dart, ['run', 'build_runner', 'build'], { cwd: dir, timeout: CODEGEN_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }, (genErr) => {
+      if (genErr) {
+        log('WARN', 'scaffold_flutter_codegen_failed', { dir, error: genErr.message.slice(0, 200) });
+        return finish({ ok: false, step: 'dart run build_runner build', error: genErr.message.slice(0, 300) });
+      }
+      log('INFO', 'scaffold_flutter_codegen_done', { dir });
+      finish({ ok: true });
     });
-    gen.unref?.();
+    if (!done) gen.unref?.();
   });
-  pub.unref?.();
+  if (!done) pub.unref?.();
+}
+
+export type CodegenOutcome = { ok: true } | { ok: false; step: string; error: string };
+
+/**
+ * `pub get` then the route generator, AWAITED — for the `scaffold` tool, which hands the agent a
+ * project and must not hand it one that does not compile yet. Same steps as the background pass;
+ * `null` means no Flutter SDK on PATH, which the caller reports rather than treating as a failure.
+ *
+ * Interrupted (the process dies mid-run) it leaves a project with no `.gr.dart`: the tool's reply and
+ * the README both name the two commands, and `qa/flutter`'s `prepare()` regenerates stale routes on
+ * its own — so nothing here needs resuming.
+ */
+export function runFlutterCodegen(dir: string): Promise<CodegenOutcome> | null {
+  const flutter = sdkBin('flutter');
+  if (!flutter) return null;
+  return new Promise((resolve) => startCodegen(dir, flutter, sdkBin('dart'), resolve));
 }
 
 export const flutterPlanExecutor: PlanExecutor = {
@@ -168,49 +213,17 @@ export const flutterPlanExecutor: PlanExecutor = {
   deliverables(ctx: ProjectContext): Deliverable[] { return greenfieldPlanExecutor.deliverables(ctx); },
 
   /**
-   * WHAT THE BOOTSTRAP ALREADY DECIDED. The layout prompt says what a Flutter project SHOULD look
-   * like and an operator can edit it; this says what is already on disk, which they cannot.
+   * WHAT THE BOOTSTRAP ALREADY DECIDED — `prompts/greenfield/bootstrappedFlutter.txt`. The layout
+   * prompt says what a Flutter project SHOULD look like; this says what is already on disk.
    *
    * The generated-routes rule is here and not only in the README because the model does not read the
-   * README, and the failure it prevents — hand-writing `app_router.gr.dart`, or a route class, when
+   * README (it does read AYIN.md, once ayin is started in the project — not on the scaffolding turn), and the failure it prevents — hand-writing `app_router.gr.dart`, or a route class, when
    * the generator has simply not run yet — produces a file the next generator pass overwrites.
    */
   grounding(ctx: ProjectContext, request?: string): string {
     const base = greenfieldPlanExecutor.grounding(ctx, request);
     if (!ctx.greenfield || ctx.type !== 'flutter') return base;
-    const lines = [
-      'THIS PROJECT WAS JUST BOOTSTRAPPED. It already routes, already analyzes clean and already has a',
-      'passing widget test — do not recreate any of it.',
-      '',
-      '  pubspec.yaml                auto_route, plus flutter_lints / auto_route_generator / build_runner',
-      '  lib/main.dart               runApp(const App()). Three lines; leave it alone.',
-      '  lib/app.dart                MaterialApp.router, the theme, and the ONE AppRouter instance.',
-      '  lib/router/app_router.dart  THE ROUTE LIST. Every screen needs a line in it.',
-      '  lib/views/*_view.dart       home, counter, detail — one @RoutePage() class per file.',
-      '  lib/widgets/*.dart          primary_button, section_card, stat_tile — one class per file.',
-      '  test/navigation_test.dart   pumps the real app and taps through the router.',
-      '',
-      'ADD A SCREEN IN FOUR STEPS: lib/views/<name>_view.dart with one @RoutePage() class; one AutoRoute',
-      'line in lib/router/app_router.dart; `dart run build_runner build`; then',
-      'context.router.push(const <Name>Route()).',
-      '',
-      'ROUTES ARE GENERATED. <Name>Route does not exist until build_runner has run, so a step that adds',
-      'or renames a route is followed by a step that runs it. NEVER write or edit',
-      'lib/router/app_router.gr.dart by hand — the next generator pass overwrites it. app_router.dart',
-      'imports and re-exports it, so a view needs only `import \'../router/app_router.dart\'`.',
-      '',
-      '`flutter pub get` and the first generator pass are STARTED IN THE BACKGROUND by the scaffold when',
-      'the SDK is on PATH. If a route class or app_router.gr.dart is missing, that pass has not finished',
-      'or never ran:',
-      '  flutter pub get && dart run build_runner build',
-      '',
-      'ONLY auto_route IS INSTALLED. Importing any other package fails to compile — add it to',
-      'pubspec.yaml in the same change and say that `flutter pub get` must run.',
-      '',
-      'VERIFY WITH `flutter analyze` AND `flutter test`. Both are fast, neither needs a device, and',
-      'analyze must be clean — this project starts clean.',
-    ];
-    return [base, lines.join('\n')].filter((x) => x.trim()).join('\n\n');
+    return [base, greenfieldPrompts.get('bootstrappedFlutter')].filter((x) => x.trim()).join('\n\n');
   },
 
   /**
@@ -250,7 +263,7 @@ export const flutterPlanExecutor: PlanExecutor = {
       log('WARN', 'scaffold_flutter_sdk_missing', { dir, effect: 'no platform folders and no codegen — the README says what to run' });
     }
     made.push(...greenfieldPlanExecutor.scaffold(ctx, opts));
-    if (flutter && !dry) startCodegen(dir, flutter, sdkBin('dart'));
+    if (flutter && !dry && !opts?.deferToolchain) startCodegen(dir, flutter, sdkBin('dart'));
     return made;
   },
 };

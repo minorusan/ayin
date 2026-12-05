@@ -193,8 +193,12 @@ ok(/URGENT: Round 13\/15/.test(capped), 'an explicitly capped run still warns as
   await T.timed('llm', 'quick', async () => 1, (line) => announced.push(line));
   ok(announced.length === 0, 'a fast phase says nothing');
 
-  const tally = T.formatTurnTimings();
+  const report = T.formatTurnTimings();
+  const tally = report?.full;
   ok(tally && /where the session went/.test(tally), 'the tally names where the time went');
+  ok(report && !/\n/.test(report.brief) && /Ctrl\+S/.test(report.brief),
+    'the transcript gets ONE line that says where the rest is', report?.brief);
+  ok(T.lastTimingReport() === tally, 'and the full table is kept for the Ctrl+S overlay');
   ok(/llm ×2/.test(tally), 'grouped by phase — fourteen separate lines is the same data arranged so nobody reads it', tally);
   // THE ACCOUNTING LINE IS THE CONTRACT. Measured phases that do not add up to the wall clock mean the
   // instrumentation is incomplete, and an incomplete measurement that looks complete is how "where did
@@ -335,7 +339,7 @@ ok(/URGENT: Round 13\/15/.test(capped), 'an explicitly capped run still warns as
     'ONE nudge, then the answer is accepted regardless — genuine uncertainty must be able to say so');
   ok(/toolsRunThisTurn\+\+/.test(agentSrc), 'and "did this turn do anything" is counted, not guessed');
 
-  ok(/say exactly that and say what blocked you/.test(D.DEFERRAL_NUDGE),
+  ok(/say exactly that and say what blocked you/.test(readFileSync(join(ROOT, 'prompts/ayin/deferralNudge.txt'), 'utf-8')),
     'the nudge leaves a legal way out — a model with no way to say "I could not" will invent work instead');
 }
 

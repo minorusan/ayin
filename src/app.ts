@@ -12,7 +12,7 @@ import { log, captureConsole } from './log.js';
 captureConsole();
 
 // Hand `tools/` its model and log delegates before anything can call a tool. Idempotent, and every
-// other entry point (`plan`, `explain`, the arduino executors, the registry) does the same — wiring
+// other entry point (`plan`, `explain`, the executors, the registry) does the same — wiring
 // that depends on another module's import order is the bug this replaced.
 import { ensureToolRuntime } from './tool-wiring.js';
 import { disentangle, entangledTo } from './entangle/index.js';
@@ -32,6 +32,7 @@ import { connect, disconnect, onConnectionChange, isConnected, currentRequestId 
 import { refreshActiveModel, activeModelId, activeContextTokens, lastUsage, lastMainUsage, onLlmUsage } from './llm/manager.js';
 import { initLlmProvider } from './llm/select.js';
 import { getSummaryText, getSummary, resetSummary } from './summary.js';
+import { lastTimingReport } from './timing.js';
 import { estimateSessionTokens } from './tokens.js';
 import { loadHistory, pushEntry, forgetEntry } from './history.js';
 import { forcePlanNextTurn, togglePlanSession } from './plan/index.js';
@@ -71,7 +72,6 @@ let embedNextTurn = false;
 let promptsThisSession = 0;
 import { getGoal, setGoal, clearGoal, refreshGoal } from './goal.js';
 import { SECTIONS, entriesInSection, suggestNames } from './help.js';
-import { runArduinoDiagram, formatArduinoDiagramOutcome } from './tools/arduino-diagram.js';
 import { runExplain, formatExplainOutcome as formatExplainReportOutcome } from './explain/index.js';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -172,7 +172,10 @@ function showSummaryOverlay(): void {
 
   const text = getSummaryText();
   const tokens = getTokensDisplay();
-  summaryOverlay.setContent(`${text}\n\n{#555-fg}─────────────────────────────{/}\n{#7B8CDE-fg}${tokens}{/}`);
+  // The full timing table lives here; the transcript only carries its one-line summary.
+  const timing = lastTimingReport();
+  const timingBlock = timing ? `\n\n{#555-fg}─────────────────────────────{/}\n${escapeBlessedTags(timing)}` : '';
+  summaryOverlay.setContent(`${text}\n\n{#555-fg}─────────────────────────────{/}\n{#7B8CDE-fg}${tokens}{/}${timingBlock}`);
   screen.render();
 }
 
@@ -1464,21 +1467,6 @@ async function handleInput(text: string): Promise<void> {
         forcePresenterNextTurn();
         text = arg;
         break;
-      }
-      // `/arduino-explain` — early-returns if cwd is not an Arduino project (probes for .ino/.pde or
-      // platformio.ini/sketch.yaml). Otherwise: one wiring diagram per sketch (board rectangle + one
-      // rectangle per grounded component, wires as labeled arrows — arduino-diagram.ts, PUML+SVG),
-      // opened in VS Code if it's on PATH. The command name stayed the same; the artifact it produces
-      // changed from a hand-rolled HTML page to a validated, draggable-in-a-vector-editor diagram.
-      case '/arduino-explain': {
-        addMessage('system', 'Generating wiring diagram(s)...');
-        try {
-          const outcome = await runArduinoDiagram(process.cwd());
-          addMessage('system', formatArduinoDiagramOutcome(outcome));
-        } catch (err) {
-          addMessage('system', `/arduino-explain failed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        return;
       }
       // `/explain <feature>` — broader than explore: an explore pass + real git history/authorship +
       // any Jira tickets validated from commit messages, synthesized into one plain-prose story (no

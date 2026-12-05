@@ -359,7 +359,7 @@ we *do* handle, which is why a malformed manifest yields no domain instead of an
 agent loop, goal derivation, judges, summaries, plan mode, and every tool — passes through `llmChat`.
 A gate asserts the count is exactly one outside `providers/`.
 
-Tools used to be a second door: `explore`, `diagram` and `arduino_explain` imported `llmChat` from the
+Tools used to be a second door: `explore` and `diagram` imported `llmChat` from the
 manager, and seven tools imported the logger. Each import is a hard edge from a tool to ayin's source
 layout, and the reason `tools/` cannot become a package of its own. Both now arrive as **delegates**:
 
@@ -394,11 +394,6 @@ Prompt bundles resolve **on call**, never at module scope. `const p = toolPrompt
 a tool file would throw at *import* time when the runtime is not yet wired, turning a wiring mistake
 into an unloadable module.
 
-`qa/probes` was the odd one: `regenerateTouchedDiagrams` imported it, but that function was never a
-tool — nothing in the catalogue calls it, and its three callers are the Presenter executor, the QA
-executor's `prepare()` and the agent loop. Composing a probe with a tool run is core's job, so it moved
-to `arduino-diagram-regen.ts`. The import had been upside down.
-
 **Two seams load lazily, and that is load-bearing.** `ui.js` creates the blessed screen at module
 scope, and `editor.js` reads `HEADLESS` from it — so importing either takes over the terminal. Wired
 eagerly, merely importing `tool-wiring.ts` painted escape codes into whatever was running, which is how
@@ -409,7 +404,7 @@ module on first use; importing the wiring, a tool, or an executor is now silent.
 would look like it worked — the same rule the prompt bundle follows.
 
 **Wiring is idempotent and every entry point does it.** Built in `tool-wiring.ts` and called from the
-registry, `plan/`, `explain/`, the three arduino executors and `index.ts`. This is not belt-and-braces:
+registry, `plan/`, `explain/` and `index.ts`. This is not belt-and-braces:
 wired only inside the registry, the delegates existed only because something else in the process
 happened to import the registry first. `-p` and the TUI load `agent.ts`, which does — so it worked.
 `ayin explain` and `ayin watch` do not, and would have thrown on the first tool that logs. A gate now
@@ -802,6 +797,15 @@ the loop is `src/agent/turn.ts#runAgentTurn`. State shared across the modules is
 of the turn that used to `continue`/`break roundLoop`/`return` inside the loop now returns a `Flow`
 (`'next' | 'continue' | 'break' | 'return'`) and the loop acts on it.
 
+**The end-of-turn timing report** (`timing.ts#formatTurnTimings`) fires only for a turn worth
+asking about (≥10s, a slow operation, or an unmeasured gap). In the TUI it is **one bleached line**
+(`timing 3m 10s · llm 2m 26s · tool 32s · 1 slow — Ctrl+S for the breakdown`); the full table —
+phases by total, the unmeasured residue, every `SLOW:` call — is kept as `lastTimingReport()` and
+shown at the bottom of the Ctrl+S / `/summary` overlay. Headless prints the full table to stderr,
+since it has no overlay. The first turn is measured from process start (boot and discovery belong to
+it); every later turn from its own start, so time the operator spent reading and typing between turns
+is never reported as an instrumentation gap.
+
 Where each step lives: prompt assembly `prompt.ts` · window budget `window.ts` · a reply with no tool
 call `reply.ts` → `finalize.ts` · a tool call `admit.ts` → `dispatch.ts` → `finish.ts` · after the loop
 `endings.ts`.
@@ -903,6 +907,12 @@ itself was told `progress: insufficient — No facts gathered yet` after ten cal
 the faulty method and its caller, and the critic (armed at ≥ 2 facts) never ran for such a turn at all.
 A miss (`0 matches`, an error) is deliberately not evidence — otherwise the critic is lied to in the
 other direction.
+
+**A peer that answers with a tool call has not answered.** The peer-review call is prose-only, but a
+tool-calling model sometimes replies `<function=bash><parameter=command>…` there. Such a reply (any
+dialect's envelope — `<function=`, `<parameter=`, `<tool_call>`) or an empty one ends the critic
+(`critic_peer_unusable` in the log): nothing is printed and nothing reaches the arbiter. A usable
+conclusion is shown as one bleached `peer review: …` line, whitespace collapsed.
 
 ### A reply with no parsable call is not automatically an answer
 
@@ -1151,10 +1161,8 @@ Tests are executable specifications and carry their own `spec` label.
 
 The three gates were written against one implicit project shape: a Node/web repo with a
 `package.json`, an HTTP server and a logger module. On any other kind of project that assumption does
-not merely go quiet — **it actively misleads**. An Arduino sketch surveyed by the generic planner is
-told it has *"NO logging facility found — the plan must add one"* (the answer is `Serial.begin`, not a
-logger module) and *"bind the server to all interfaces or the page will be invisible"* (there is no
-page). The gate was steering the work wrong.
+not merely go quiet — **it actively misleads**. A Unity project surveyed by the generic planner is
+told *"bind the server to all interfaces or the page will be invisible"* (there is no page). The gate was steering the work wrong.
 
 So each gate is now **one base implementation plus a per-project-type implementation that overrides
 only what genuinely differs**.
@@ -1166,18 +1174,15 @@ src/executors/
   registry.ts         reads every config.json, selects by project type
   deliverables.ts     glob-ish pattern → "is this file actually on disk"
   plan/base/          index.ts + config.json     ← exactly the old behaviour
-  plan/arduino/       index.ts + config.json
   plan/greenfield/    index.ts + config.json     ← an EMPTY directory: python / typescript / unity
   plan/flutter/       index.ts + config.json     ← flutter: greenfield's branch + the toolchain
   plan/node/          index.ts + config.json     ← node: greenfield's branch + the bootstrap install
   plan/unity/         index.ts + config.json     ← an EXISTING unity project: YAML assets, GUIDs, asmdefs
   qa/base/            index.ts + config.json
-  qa/arduino/         index.ts + config.json
   qa/unity/           index.ts + config.json     ← factsOnly: does the C# compile
   qa/node/            index.ts + config.json     ← factsOnly: tsc, the suite, a real boot
   qa/flutter/         index.ts + config.json     ← factsOnly: analyze, the suite, separation, routing
   present/base/       index.ts + config.json
-  present/arduino/    index.ts + config.json
 ```
 
 #### `plan/unity` — the project that already exists
@@ -1216,8 +1221,8 @@ handler for" is a property of the handler and a reviewer should find the answer 
 the code:
 
 ```json
-{ "id": "arduino", "kind": "qa", "projectTypes": ["arduino"], "priority": 100,
-  "description": "Arduino QA — generates the wiring diagram BEFORE judging …" }
+{ "id": "flutter", "kind": "qa", "projectTypes": ["flutter"], "priority": 100, "factsOnly": true,
+  "description": "Flutter QA — analyze, the suite, separation, routing …" }
 ```
 
 **The selection rule, in full:** among configs of the requested kind, keep those whose `projectTypes`
@@ -1234,36 +1239,33 @@ copies nothing but `.ts`.
 ### Detection is recomputed every time (`detect.ts`)
 
 **No cache, deliberately.** A session is not pinned to one directory — the operator `cd`s from a
-sketch into a Unity project and keeps talking to the same agent. A type decided once at boot would
-apply Arduino deliverables and an Arduino component catalog to C#, with nothing in the output saying
-so. Detection is a few `existsSync` calls plus one bounded walk.
+Flutter app into a Unity project and keeps talking to the same agent. A type decided once at boot would
+apply Flutter deliverables and Flutter rules to C#, with nothing in the output saying so. Detection is a few `existsSync` calls plus one bounded walk.
 
 Two sources, in strict order:
 
 1. **The tree** — files on disk. Always wins when it says anything at all.
 2. **The request** — consulted *only* when the tree is silent, i.e. the greenfield case: an empty
-   directory and *"create an Arduino project that…"*.
+   directory and *"create a Flutter app that…"*.
 
-That second source closes a real, reproduced hole. Every Arduino behaviour used to hang off
-`isArduinoProject(root)`, which needs an `.ino` to already exist. **On the one turn where component
-grounding matters most — the turn that CREATES the sketch — no `.ino` exists**, so the planner was
-handed `(not an Arduino project — omit the Arduino reference section)` and wrote pinouts from memory.
-The request said "arduino" in its first sentence. The request is never allowed to *override* the tree,
+That second source closes a real, reproduced hole. **On the one turn where project-type grounding
+matters most — the turn that CREATES the project — nothing is on disk**, so a check that needs project
+files withholds the grounding and the plan is written from recall. The request is never allowed to *override* the tree,
 only to speak when the tree has nothing to say.
 
 **A directory that HOLDS projects is not a project**, and the tree's answer about one is not merely
 useless but confidently wrong. Measured, from a real session: `~/…/Projects` holds ten unrelated
-things, the four-level `.ino` search found a sibling's `Arduino/2/Janitor/Janitor.ino`, and *"build a
-Python website in testwebsite-2"* was planned with the Arduino executor and the component catalog. So
+things, the tree walk found a sibling's project file three levels down, and *"build a Python website
+in testwebsite-2"* was planned as that sibling's type. So
 `fromTree` returns null when the root carries no marker of its own and **two or more immediate children
 each do** (`isProjectContainer`) — a test about the children, never about depth, so a monorepo whose
 root has its own `package.json` answers before it is consulted. A container is also never treated as
 greenfield on its own: without a folder to create the project in, `git init` there would run over
 somebody's whole projects directory.
 
-The request patterns are ordered most-specific first and cover `arduino`, `unity`, `flutter`, `python`
-and `node` — the last two sit at the end because their vocabulary is the broadest, so *"a Python script
-that flashes the Arduino"* is claimed by the arduino patterns above them. `python`, `node` and `unity`
+The request patterns are ordered most-specific first and cover `unity`, `flutter`, `python` and `node`
+— the last two sit at the end because their vocabulary is the broadest, so *"a Python script for my
+Unity project"* is claimed by the unity pattern above them. `python`, `node` and `unity`
 are there so an empty directory plus *"set up a Python CLI"* reaches the **greenfield plan executor**
 below. Without a match the type is `unknown`, `greenfield` stays false, and plan mode then spends two
 full `explore` loops discovering that an empty directory is empty. `flutter` reaches **`plan/flutter`**,
@@ -1271,11 +1273,11 @@ which is greenfield's flutter branch plus the toolchain the branch cannot run it
 
 ### What each contract does
 
-| Contract | Methods | What the Arduino implementation adds |
+| Contract | Methods | What a specialisation adds (e.g. Flutter, Unity) |
 |---|---|---|
-| `PlanExecutor` | `survey` · `grounding` · `deliverables` · `observability` · `scaffold` | board + FQBN + PWM map + sketch-naming rule instead of the webview/bundler survey; the component catalog as mandatory grounding; Serial Monitor and `arduino-cli compile` instead of logger modules; sketch + README + `.wiring.puml` + `.svg` as required deliverables |
-| `QaExecutor` | `prepare` · `probe` · `criteria` | generates the wiring diagram **before** judging; runs a real `arduino-cli compile`; validates the generated PlantUML with the real renderer; asserts deliverables; catches `analogWrite` on a non-PWM pin |
-| `PresentExecutor` | `artifacts` | regenerates the diagram and names the resulting paths; calls out any required deliverable still missing |
+| `PlanExecutor` | `survey` · `grounding` · `deliverables` · `observability` · `scaffold` | the project type's own survey instead of the webview/bundler one; its rules as grounding; its own observability (the in-app log view, not a logger module); its manifest and entry point as required deliverables |
+| `QaExecutor` | `prepare` · `probe` · `criteria` | generates what the judge must see **before** judging (Flutter's routes); runs the real compiler/analyzer; asserts deliverables |
+| `PresentExecutor` | `artifacts` | names the artifacts the project type produced; calls out any required deliverable still missing |
 
 `scaffold()` is the deterministic half of "the project has a README". That has been a standing QA
 criterion for a long time and was being enforced the expensive way — the agent finishes, the judge
@@ -1302,6 +1304,45 @@ typical project is exactly what differs:
 | Unity (`unity`) | `Assets/Scripts`, editor-owned scenes and `.meta` | `Assets/Scripts/*.cs` · `Packages/manifest.json` · `ProjectSettings/ProjectVersion.txt` · `.gitignore` |
 | Flutter (`flutter`) | `lib/` with one class per file, auto_route routing, generated route classes | `pubspec.yaml` · `lib/main.dart` · `lib/router/app_router.dart` · `lib/views/*.dart` · `lib/widgets/*.dart` · `test/*_test.dart` · `analysis_options.yaml` · `.gitignore` |
 
+**The `scaffold` tool's refusal names a way forward.** It still never writes into a directory that
+holds a project, but the refusal now suggests a concrete free subdirectory (`new_app` for Flutter, whose
+package names must be snake_case; `new-app` otherwise; `-2`, `-3`… if taken) and tells the agent to
+offer it to the user, using the app's name if the user gave one. A `dir` that does not exist is created
+(one level only: a missing parent is an error, being far likelier a typo), and removed again if the
+call is then refused for lacking a type, so a refusal leaves no empty folder behind.
+
+**And it is the door to a new app, not one option among several.** Measured on a real session: asked to
+"start with scaffolding … an empty dashboard with a settings button", a model with `scaffold` in its
+catalogue asked `ayin_help topic=scaffold`, got *"No help topic"*, ran `flutter create` through bash and
+spent the session hand-building a weaker copy of what the tool writes in one call. Four fixes, each
+closing one link of that chain:
+
+- **The description says what each type DELIVERS** (`prompts/tools/scaffold.txt`) — for Flutter,
+  auto_route with Home → Settings → Logs, the logger, the constants file, AYIN.md — and that a new
+  project goes through it, never `flutter create` / `npm init` by hand. "A manifest and an entry
+  point" made the template from memory look equivalent.
+- **`ayin_help topic=<tool name>` answers with that tool's page** instead of "No help topic".
+- **A hand-run `flutter create` of a new app is refused once per turn** (`new-project-guard.ts`, wired in
+  `agent/admit.ts`), with the exact `scaffold` call to make (`prompts/ayin/scaffoldRedirect.txt`). Only an
+  APP into a missing or empty directory: `flutter create .` in an existing project (adding platforms),
+  `--template=package|plugin|module` and pipelines pass. Repeated, the command runs — the operator may
+  really want the plain template, and an unoverridable guard is one the model has to lie around.
+- **The tool WAITS for `pub get` and the route generator** (`ScaffoldOpts.deferToolchain` +
+  `runFlutterCodegen`) and reports the outcome, then commits `pubspec.lock` and the generated routes on
+  top of the scaffold commit (`commitToolchainOutput`, only directly after our own single commit). The
+  agent's next call is `flutter analyze`; handing it a project whose routes do not exist yet invites it
+  to hand-write them. Measured on Windows: 45s warm, two commits, clean tree, `flutter analyze` clean,
+  5/5 tests. Plan mode keeps the background pass below — its `scaffold()` runs synchronously in a turn.
+
+**Two Windows bugs had made the Flutter scaffold a file table there.** Node refuses to exec a `.bat`
+without a shell (CVE-2024-27980, `spawn EINVAL`) and the SDK ships only `flutter.bat` / `dart.bat`, so
+`sdkBin` never found the SDK: no platform folders, no `pub get`, no routes. SDK calls now go through
+`sdkSync`/`sdkAsync`, which run a `.bat` as ONE pre-quoted command string (an argument array with
+`shell: true` is DEP0190 and prints a warning across the TUI). And `repoState`/`ensureGitRepo` compared
+`git rev-parse --show-toplevel` to the directory as raw strings — `C:/Users/<name>/x` against
+`C:\Users\<SHORT~1>\x` — so every Windows scaffold read as "not our repository" and was never
+committed. `samePath()` compares canonical paths (`realpathSync.native`, case folded on Windows/macOS).
+
 #### The scaffold WRITES those layouts — `greenfield/files.ts`
 
 The table above is what the plan is grounded in; `files.ts` is what lands on disk, deterministically,
@@ -1314,7 +1355,7 @@ entry point is `node:http`, its test runner is `node:test`, the Python test is `
 | TypeScript | `package.json` · `tsconfig.json` · `.gitignore` · `README.md` · `src/server.ts` · `src/index.ts` · `public/index.html` · `test/server.test.ts` | `npm install` → `npm test` 4/4 → `npm run typecheck` → `npm run build` → `npm start` serves the page, `/api/health`, and 404s the rest; `npm run dev` restarts on an edit under `src/` (measured: a route added mid-run answered 200 where it had 404'd) |
 | Python | `pyproject.toml` · `.gitignore` · `README.md` · `src/<mod>/__init__.py` · `src/<mod>/__main__.py` · `tests/test_smoke.py` | `python -m unittest discover -s tests` passes **with nothing installed** |
 | Unity | `Packages/manifest.json` · `ProjectSettings/ProjectVersion.txt` · `.gitignore` · `README.md` · `Assets/Scripts/<Name>Bootstrap.cs` | manifest parses; `ProjectVersion.txt` is what makes the Hub list the folder at all |
-| Flutter | `pubspec.yaml` · `analysis_options.yaml` · `.gitignore` · `README.md` · `lib/main.dart` · `lib/app.dart` · `lib/router/app_router.dart` · `lib/views/{home,counter,detail}_view.dart` · `lib/widgets/{primary_button,section_card,stat_tile}.dart` · `test/navigation_test.dart` | measured on Flutter 3.44 / Dart 3.12: 23 paths in 5.3s, then `flutter analyze` **clean**, `flutter test` **1/1** (it pumps the real app, taps through the router and asserts the counter), `flutter build web --release` and `flutter build macos` both **through** |
+| Flutter | `pubspec.yaml` · `analysis_options.yaml` · `.gitignore` · `README.md` · `AYIN.md` · `lib/main.dart` · `lib/app.dart` · `lib/constants/app_constants.dart` · `lib/theme/app_theme.dart` · `lib/router/{app_router,route_logger}.dart` · `lib/logging/*` (logger, file/memory stores) · `lib/views/{home,settings,logs,log_file}_view.dart` · `lib/widgets/*` (7 small widgets) · `test/{navigation,file_log_store}_test.dart` | measured on Flutter 3.47 / Dart 3.12 from the scaffold's own output: `flutter analyze` **clean**, `flutter test` **5/5** (home > settings > logs > a log, searched; the file store's write, prune, size cap and path refusal), `flutter build web --release`, `flutter build windows` and `flutter build apk` **through**, `qa/flutter/shape.ts` **no findings**, and on the Windows desktop an `integration_test` running the real `main()`: a log file on disk, listed, opened while still being written, searched, with navigation lines in the file. Not run on a phone or emulator; sharing not exercised |
 
 **Every branch also gets `.naamah/README.md`.** The design step was described in the system prompt and
 created by the naamah tool on first sketch, which means it existed on the turns that remembered it.
@@ -1392,12 +1433,27 @@ keeps the layout, the deliverables, the survey and the prompts, and the owner ad
   state an agent can be handed. In auto_route's default mode the generated library imports every view
   itself; `app_router.dart` re-exports it, so a view still writes `import '../router/app_router.dart'`
   and the router file imports no views at all.
-- **`flutter pub get` then the generator, fire and forget.** `scaffold()` is synchronous and runs
+- **`flutter pub get` then the generator, fire and forget — in PLAN MODE.** (The `scaffold` tool awaits
+  the same pass instead; see above.) `scaffold()` is synchronous and runs
   inside the turn; blocking it on pub.dev plus a cold build_runner (measured: 44s, and it AOT-compiles
   its builders first) would freeze a TUI with no spinner. The grounding states that the pass was
   started and gives the two commands verbatim, so a route class that is not there *yet* reads as an
   unfinished background pass rather than as a broken router — and the model is told, in the same
   breath, never to hand-write a `.gr.dart` file.
+
+**What the Flutter scaffold IS.** An empty Home with a settings button → Settings → Logs → one log
+file, searchable and shareable. Every colour, font, size and limit is in
+`lib/constants/app_constants.dart` (the ayin palette, dark by default); `app_theme.dart` builds
+both themes from it. One logger, `AppLogger`, behind a `LogStore` picked by conditional import: one
+synchronously-written `.txt` per launch under the app-support directory (newest 10 kept, each capped
+at 1 MB) where there is `dart:io`, memory on the web, where `path_provider` has no directory. Widget
+tests never call `init`, so they log to memory. A store that cannot open falls back to memory rather
+than stopping the app; navigation (`nav`) and uncaught errors (`crash`) are logged. Sharing sends a file
+and falls back to text (Linux), anchored to the button (iPad). `AYIN.md` carries the working rules —
+small stateful widgets, the logger for debugging, the one way to add a route — because ayin auto-loads
+`AYIN.md` from its working directory; the bootstrapped-project grounding is
+`prompts/greenfield/bootstrappedFlutter.txt`. The Dart in `files.ts` is a copy of a project that was
+run: change it by changing a real project and copying it back.
 
 No SDK on PATH is also an answer: every step is skipped, the file table still lands, and the project
 README's caveat table carries the one command that adds the platform folders later. Verified: `flutter
@@ -1440,12 +1496,10 @@ It rides on triage rather than a regex over the prose because the thing being ex
 sentence, and plan mode has retired one natural-language regex already. It costs no extra call.
 
 **A hard fact nobody can satisfy is worse than no fact.** `readmeSubstance()` is `qa/base`'s check and
-`qa/base` serves `"*"` — yet it used to end with two ARDUINO demands. So a Python project plan mode had
-just created failed a **hard** QA fact on *"no `arduino-cli compile`/`upload` command and no mention of
-the Arduino IDE"*. Measured on a real run: the gate spent **all three** fix passes on it and the model
+`qa/base` serves `"*"` — yet it used to end with two demands specific to one other project type. So a
+Python project plan mode had just created failed a **hard** QA fact it could not satisfy. Measured on a real run: the gate spent **all three** fix passes on it and the model
 refused every time, correctly calling it a misconfiguration, so the turn ended `out of QA passes — the
-issues above are NOT fixed` with nothing else looked at. The board-specific half now lives in
-`arduinoReadmeSubstance()`, which `qa/arduino` calls; the shared check asks only what every project type
+issues above are NOT fixed` with nothing else looked at. The shared check now asks only what every project type
 can answer — the file exists, it is not the stub, it is not trivially short.
 
 **And the stub no longer fails its own check.** The banner `scaffold()` writes is an instruction *to the
@@ -1495,8 +1549,7 @@ each is reported unchecked. On the turn that *creates* a project, half of those 
 ### Flutter QA: the analyzer, the suite, and two things neither can see (`executors/qa/flutter/`)
 
 A Flutter project fell to `qa/base`, whose one contributed fact is `readme-substance` — `hard`, so it
-fails without the judge, and worded for the Arduino scaffold (*"too short to carry a parts list and a
-pin map"*). The generic judge was then handed code/docs criteria and **no analyzer result at all**, so
+fails without the judge, and worded for a different project type's scaffold. The generic judge was then handed code/docs criteria and **no analyzer result at all**, so
 the gate could not tell a Flutter turn that compiles from one that does not, while reliably failing
 both. `factsOnly: true`, four facts:
 
@@ -1531,8 +1584,7 @@ becoming the Unity-README failure in a new costume:
   code, and the next generator pass deletes that work.
 
 **`prepare()` regenerates the routes, and only when the turn made them stale** — a changed file that
-declares `@RoutePage()` or the router itself, plus a route class no `.gr.dart` carries yet. This is the
-arduino lesson: a route added without re-running the generator is an undefined name, so every
+declares `@RoutePage()` or the router itself, plus a route class no `.gr.dart` carries yet. A route added without re-running the generator is an undefined name, so every
 route-adding turn would otherwise burn a whole fix pass on a command with no decision in it.
 
 `check-qa-flutter.mjs` pins all of it with no SDK — the Dart scanners, the analyzer's line format, the
@@ -1564,12 +1616,11 @@ ayin had.
 | `node` | `tsc --noEmit` | whole-project by nature: a file's types are a function of everything it imports |
 | `go` | `go build ./...` | |
 | `rust` | `cargo check` | |
-| `unity`, `arduino` | **null** | they have real compile probes; a generic one must not second-guess them |
+| `unity` | **null** | it has a real compile probe; a generic one must not second-guess it |
 
 **An absent toolchain is not a failure.** `tsc` with no `node_modules`, no `python3` on PATH, no
 `tsconfig.json` — all come back `ok: true` and **not hard**, reported as *"build not checked: …"*. Only
-a compiler that RAN and said no fails the gate. This is the arduino-README lesson applied before it can
-happen again: a hard fact nobody can satisfy does not enforce anything, it burns the fix budget that
+a compiler that RAN and said no fails the gate. A hard fact nobody can satisfy does not enforce anything, it burns the fix budget that
 would have fixed something real.
 
 **Only what changed.** A whole-project build every turn is a minute the operator waits for an answer
@@ -1583,29 +1634,26 @@ A `ProbeFact` may be marked **`hard`**, and a hard fact that fails **fails the g
 judge still decides everything that is a judgement; it simply has no discretion over things that are
 not.
 
-The reason is a measured miss: a `motor-transistor` README shipped with **no pin map at all**, the
-`readme-substance` probe reported "names no pins", and the log still reads `QA FAIL 1/3` → agent fixes
+The reason is a measured miss: a README failed its `readme-substance` probe, and the log still reads `QA FAIL 1/3` → agent fixes
 something else → `QA PASS 2/3`. Handing a deterministic fact to a model and letting the model weigh it
 is not enforcement — it is a request addressed to a different reader.
 
 Reserved for facts that are **binary and unarguable**: a compiler's exit code, a required file's
 existence, a README still carrying the scaffold's stub markers. Never for anything with a defensible
 exception — a hard gate over a judgement call is how a QA loop becomes unfalsifiable. The distinction
-the design turns on: a compile that **could not run** (no `arduino-cli` on the machine) is `hard: false`,
-because an unknown is not a defect; only a compiler that *ran and rejected* the sketch hard-fails.
+the design turns on: a compile that **could not run** (no compiler on the machine) is `hard: false`,
+because an unknown is not a defect; only a compiler that *ran and rejected* the code hard-fails.
 `tool/check-gates.mjs` asserts all of this, including that case.
 
 ### `prepare()` runs before the judge, and that is the point
 
-The `arduino-wiring-diagram` criterion asks whether the reply references a rendered `.wiring.puml`.
-The diagram used to be generated by a hook that ran **after** a QA pass succeeded — so on pass 1 the
-file did not exist, the judge could not find it, the criterion failed, and a full fix pass (two LLM
-calls plus another agent round) was spent arriving where the next line of code was going to arrive
-anyway. That single ordering mistake is the largest share of *"Arduino QA is slow and always fails"*.
+An artifact a criterion asks about, generated by a hook that runs **after** a QA pass succeeds, does
+not exist on pass 1 — the judge cannot find it, the criterion fails, and a full fix pass (two LLM calls
+plus another agent round) is spent arriving where the next line of code was going to arrive anyway.
+`prepare()` produces it first (Flutter: the generated routes).
 
-`prepare()` is bounded by **mtime, not a flag**: regenerate only when the sketch is newer than the
-diagram beside it. Pass 1 generates; pass 2 after a real edit regenerates; pass 2 after an unrelated
-edit costs nothing. A flag would forget across a crash; the filesystem does not.
+`prepare()` is bounded by **staleness, not a flag**: regenerate only when the inputs are newer than
+the output. A flag would forget across a crash; the filesystem does not.
 
 ---
 
@@ -1627,8 +1675,8 @@ deterministic**:
 > The size floor used to be `planMinChars` (2000), and that was wrong once `/plan` became an opt-in
 > session toggle. It made sense when plan mode was implicitly available every turn: a length proxy
 > kept a triage call off ordinary conversation. But an operator who has typed `/plan` has already said
-> "plan my work this session", and then watched a 150-character request — *"create an Arduino project
-> that cycles an RGB LED green→yellow→red over 10 s, a button toggles it"* — sail past the gate with
+> "plan my work this session", and then watched a 150-character request — *"create a Flutter app
+> with a timer screen and a settings toggle"* — sail past the gate with
 > no plan and no explanation, purely for being short. **A request being short is not evidence that it
 > is simple; it is evidence that it is well phrased.** With the toggle on, the floor is only high
 > enough to keep "hi" and "yes" from spending a call, and triage makes the real decision.
@@ -1651,13 +1699,11 @@ toggle *and* `/planthis`; `planMinChars: 0` disables just the size door once the
 
 A triage veto is **not** honoured when the project type has domain reference material, because triage
 answers "is this several features wearing one paragraph" and that is not the only reason to plan. A
-single-feature Arduino request was vetoed with *"single-feature request (255 chars)"*, so the component
-catalog, the PWM rule and the sketch-naming rule never reached the model — and it shipped a sketch that
-could not compile. Grounding withheld exactly where it was needed, the same shape as the greenfield bug.
+single-feature request was vetoed with *"single-feature request (255 chars)"*, so its project type's
+build-breaking rules never reached the model — and it shipped code that could not compile. Grounding withheld exactly where it was needed, the same shape as the greenfield bug.
 
-But overriding the veto with a **full plan** was the wrong instrument. Measured: "blink the built-in LED
-once per second" went from 48s to 193s, ~145s of it generating a 5,185-character nine-section document
-for a sketch with two calls in it. So `runPlan` has two outcomes:
+But overriding the veto with a **full plan** was the wrong instrument. Measured: a one-line request went from
+48s to 193s, ~145s of it generating a 5,185-character nine-section document for two calls of code. So `runPlan` has two outcomes:
 
 | Trigger | Outcome | Cost |
 |---|---|---|
@@ -1709,8 +1755,22 @@ and keeps only the one that means something — a concrete anchor BEFORE the pro
 separates "I found the leak at Dispose.cs:31, I'll write it up next" from a reply whose every
 concrete thing sits inside the promise.
 
+**"A promise" includes NECESSITY, not only the future tense** (`isPromise` in `announced.ts`). The phrase
+list was written from *I'll / let me / I'm going to*, and the commonest way a model stops short is
+*"I need to check how the guards are registered."* — which matched nothing, so it was accepted as the
+finished answer after tool calls had run, and every later nudge skipped it because a tool had run.
+`NECESSITY` adds *I/we need to · have to · must · should · about to · want to · let's · we'll* and the
+Russian/Ukrainian *нужно / надо / треба + verb*. Its exclusions are each a measured false positive: a
+question to the operator (*"Do I need to restart it?"*), a request for input (*"I need to know which
+environment…"*), and prose that only uses the words (*"I should note…"*, *"I must say…"*). Typographic
+apostrophes are normalised first — *I’ll* is what a model emits as often as *I'll*, and `i'?ll` never
+matched it. Pinned by `npm run check:announced`, which asserts the misses and the must-not-fire set.
+
 `turnRequestKind()` is null whenever triage did not run (the kill switch, the session toggle, a
-request under `planToggledMinChars`), so every turn plan mode skips behaves exactly as it did. The
+request under `planToggledMinChars`) — and null counts as ANSWERING, not as build: reading it as build
+discarded correct answers until the clap fired. So in practice nearly every turn goes through
+`reportsRatherThanPromises`, and its promise test is what decides whether prose after tool calls ends
+the turn. The
 turn that WORKS an approved investigation sets it from the pending record, since triage does not run
 on that turn. **Headless is unchanged**: prose is never an exit there, and this only decides whether
 the reply is seen on its way back round to `finish()`.
@@ -1965,8 +2025,7 @@ job, greppable, no regression suite needed to keep tracking how people phrase th
    rather than model-chosen because each call is its own agentic loop, i.e. real GPU time.
 4. **Document** (`planDocument`) — written to `ayin-plan-<timestamp>.md` in the cwd (`AYIN_PLAN_DIR`
    overrides) with fixed sections: reasoning · context · **dependencies** · **third-party API research**
-   (cited, omitted only when no API is involved) · **Arduino component reference** (omitted only when
-   `isArduinoProject` says no) · **gaps** · files-to-change table · steps · **log coverage and
+   (cited, omitted only when no API is involved) · **gaps** · files-to-change table · steps · **log coverage and
    debugging** · risks.
 5. The plan is pre-prompted into the turn as a `<plan>` block, the same mechanism as auto-research and
    auto-diagram, with instructions not to re-plan or re-explore what it already establishes.
@@ -1986,16 +2045,6 @@ supplies those gaps, so "add a settings page" in a project with no HTTP server a
 identified as three tasks before anyone writes HTML. **Log coverage and debugging** names the project's
 existing logger, env switch and introspection route by name, because a plan that ends at "implement the
 feature" hands over a black box; if the survey found no facility, adding one becomes step 1.
-
-**Arduino component reference gets the same "don't recall it" treatment as a third-party API — and for
-the identical reason.** `isArduinoProject(survey.root)` (reused from `tools/arduino-explain.ts`) gates a
-DETERMINISTIC dump (no LLM call — `arduino_db` is a plain keyword catalog, see the Tools section) of
-every shipped component's `catalogLine` (id/name/category/identify) into the prompt. The plan is told to
-match every component it names against this list rather than recalling a pinout or identification detail
-from training, and to make looking up an uncovered part an early step instead of describing it from
-memory. Wiring LEGS aren't dumped here (would bloat the prompt for every Arduino plan regardless of
-relevance) — the plan instructs implementation to call the `arduino_db` tool itself for those once the
-specific components are known.
 
 The document is on disk **before** implementation starts, so a machine that dies mid-feature leaves the
 thinking behind rather than only half the work.
@@ -2026,6 +2075,11 @@ No log reconstructs that. Plus why it died, the goal, the plan file, and the las
 the tree. Every write is synchronous — this runs inside signal handlers, where a promise never settles.
 
 ## `ayin_help` answers a question, not only a topic name
+
+**A tool name is a topic too.** `topic=scaffold` used to answer "No help topic", because topics were only
+commands, flags and keys — and a model that asks about a tool by name and hears "no such thing" falls
+back to recall. An unknown topic that names a model-callable tool now returns that tool's description
+and parameters.
 
 `topic` required already knowing the name of the thing — exactly what someone asking *"can you talk to
 Jira?"* does not have. `question` scores every command, flag, key **and tool** against the words asked.
@@ -2657,7 +2711,7 @@ asked to correct it.
 Plan mode produces an **actionable plan**: typed, ordered steps a program has already checked.
 `AYIN_PLAN_GRAPH=0` goes back to the prose document, kept because an operator who wants nine sections of
 narrative should not have to fork to get them. It shipped off by default for one release — the prose
-document was what every existing install and the Arduino benchmark measured, and the shape of a plan is
+document was what every existing install and benchmark measured, and the shape of a plan is
 not a thing to change under an operator without asking; asked and answered. Nothing else about plan mode
 moves — the same triage, the same mandatory API
 research, the same exploration and grounding feed it, and it is written to the same
@@ -2681,8 +2735,8 @@ there is nothing to argue with — rejects:
 That last rule is the one that pays. The deliverable list already existed and was already checked on
 disk by QA — at the end, after the work. Checking it against the *plan* moves the finding to before a
 single file is written, where fixing it costs one model call. Measured, on a deliberately broken draft:
-`Blink.ino` (an Arduino sketch outside a folder of its own name cannot compile), a forward dependency,
-`verify: "ok"`, and no README or wiring diagram anywhere — six errors, one repair call, 4.6s, a
+a deliverable written at the wrong depth, a forward dependency, `verify: "ok"`, and no README
+anywhere — six errors, one repair call, 4.6s, a
 three-step plan with every required deliverable named by exact path.
 
 **Why LangGraph and not a `for` loop.** The straight line is not the interesting part; the CYCLE is —
@@ -2731,7 +2785,7 @@ same mechanism `watch`/`update`/`version` already use). Not agent-callable eithe
 has `explore` for self-orientation mid-task; this is a user-directed deep dive.
 
 **Pipeline** (deterministic gathering feeds ONE synthesis call, same "evidence before opinion" shape
-`qa/` and `arduino-explain.ts` already use):
+`qa/` already uses):
 
 ```
 exploreExecute (reused verbatim — plan/index.ts's exact call shape, an agentic loop, real GPU time)
@@ -2787,7 +2841,7 @@ not a regression. If it returns, it belongs back as an explicit opt-in, not bund
   `computeBugSignal` also aggregates **`authorsByCommitCount`** — who actually committed to these files,
   most commits first — the deterministic fact behind "developed mainly by X" in the narrative; the
   writer is handed this instead of guessing authorship from skimming a raw commit list itself.
-- **README/Jira absence never blocks the report** — same philosophy as `arduino-explain.ts`: a feature
+- **README/Jira absence never blocks the report** — a feature
   with no linkable ticket, or a repo with thin history, still gets a report; the gaps are stated
   honestly ("no original intent could be recovered") rather than papered over.
 - **Verified against the real backend, not assumed**: run live against the parent backend's actual
@@ -3009,8 +3063,7 @@ file-changed list.
 **ONE quick LLM call does both the classification and the build** (`prompts/presenter/
 classifyAndBuild.txt`) — no repair loop, no retry. A degraded or unparseable response just means "don't
 present," which is always safe: the raw reply is still shown exactly as it was before Presenter existed.
-`parsePresentation` is the same tolerant brace-scan shape as `qa/criteria.ts`'s intent parser and
-`arduino-explain.ts`'s `parseConnections` — a model wraps JSON in prose/fences often enough that a
+`parsePresentation` is the same tolerant brace-scan shape as `qa/criteria.ts`'s intent parser — a model wraps JSON in prose/fences often enough that a
 strict `JSON.parse` would reject good answers for a cosmetic reason.
 
 - **Interactive-only.** Headless output is unchanged — scripts and the `ayin watch` daemon parse that
@@ -3033,13 +3086,10 @@ strict `JSON.parse` would reject good answers for a cosmetic reason.
 - **Project-type artifacts.** What a presentation owes beyond the file list depends on the kind of
   project, so it is decided by the **present executor** for the detected type (`executors/present/`),
   not here — Presenter's own job is classify, then format. `formatPresentation` takes a **list** of
-  artifact lines rather than one optional Arduino string, because a project type can owe more than one.
-  The Arduino one regenerates the wiring diagram (a presentation pointing at a *stale* diagram is worse
-  than one pointing at nothing) via the same `regenerateTouchedDiagrams` the QA executor's `prepare()`
-  uses, and it names any required deliverable still missing rather than hiding it. The two gates trade
-  skip sets in both directions — `qaPreparedUnits()` into Presenter, `arduinoRegenerated` back out — so
-  whichever runs first tells the second what it already covered and one turn never spends its
-  one-grounding-call-per-sketch budget twice.
+  artifact lines rather than one optional string, because a project type can owe more than one, and
+  it names any required deliverable still missing rather than hiding it. The two gates trade skip sets
+  in both directions — `qaPreparedUnits()` into Presenter, `regenerated` back out — so whichever runs
+  first tells the second what it already covered and one turn never does the same work twice.
 - **Print ordering.** Interactive mode prints the raw reply immediately, unconditionally — UNLESS the
   shape check passes AND at least one of Presenter/QA will actually run this turn (`doQa || doPresenter`
   in `agent/finalize.ts`), in which case the print is deferred: whichever pass runs decides the primary visible
@@ -3113,8 +3163,7 @@ intent → criteria (once per turn) → probes → review → pass? done
   with its unanchored peer. Baseline bars are deterministic per changed file-kind (UI is never an MVP ·
   a webview is reachable from another machine · one responsibility per module · README exists and is
   maintained · markdown uses the format's range · **a third-party integration matches the API the vendor
-  documents today** · **an Arduino sketch is named the way the toolchain requires, and wiring is shown
-  with a diagram, not narrated**), plus 3-6 intent criteria. Derived **once** per turn and reused, so the
+  documents today**), plus 3-6 intent criteria. Derived **once** per turn and reused, so the
   bar cannot move while the agent chases it.
 - The **`api` bar** is the enforcement half of plan mode's research step. `probeThirdPartyApi` detects
   the integration from the code — external hosts, credential-shaped env vars, `Bearer`/OAuth/`/v1/`
@@ -3124,8 +3173,8 @@ intent → criteria (once per turn) → probes → review → pass? done
 - **Unity is a `factsOnly` project type: the gate is ONE compile check and nothing else**
   (`executors/qa/unity`). Before it existed a Unity project fell to `qa/base`, whose only contributed
   fact is `readme-substance` — marked `hard`, so it fails the gate without the judge. Measured on a real
-  Unity repo: a 56-byte root README produced *"README.md is only 54 chars — too short to carry a parts
-  list and a pin map"*, Arduino wording from the Arduino scaffold check, on all three passes of every
+  Unity repo: a 56-byte root README produced a *"README too short"* failure worded for a different
+  project type's scaffold check, on all three passes of every
   qualifying turn, whatever the work was — while the judge was handed generic code/docs criteria and no
   compile result at all. So the executor declares `factsOnly: true` in its config and `runQaGate` stops
   after the facts: no criteria derived, no evidence gathered, no judge (two LLM calls per pass saved).
@@ -3192,45 +3241,20 @@ intent → criteria (once per turn) → probes → review → pass? done
   than the ones it catches. Gate: `npm run check:qa-unity` (synthetic Unity projects on disk; spawning a
   real editor and the macOS Hub path are named there as NOT covered rather than faked).
 
-- **Project-type bars are chosen by the QA EXECUTOR, not by file shape.** `dimensionsOf` used to
-  compute two extra Arduino dimensions from a probe; the Arduino bars are now requested **by id** from
-  `executors/qa/arduino`, which selects them from its own deterministic facts — it knows whether a
-  diagram was actually produced and whether a compiler actually ran, and `dimensionsOf` cannot. The
-  criteria themselves still live in `prompts/qa/*.txt`; `baselineFor()` **throws** if an executor names
-  an id the table does not have, because a bar nobody can see is a bar the change cannot fail. The five:
-  - **`arduino-sketch-naming`** — a generic reviewer reads a correct fact as a mistake. A sketch's
-    filename matching its containing folder is a **hard requirement of the Arduino toolchain** (the IDE
-    and `arduino-cli` both refuse to build anything else); the reported false positive was a reviewer
-    with no Arduino knowledge flagging `Blinker/Blinker.ino` as unexplained duplication. The bar states
-    the rule so a match is never flagged and a genuine mismatch always is, by name.
-  - **`arduino-compiles`** — `arduino-cli compile` is actually run against the project's target board
-    (`arduino-toolchain.ts`), into a temp `--build-path` so the probe stays read-only. Every other
-    Arduino check is either deterministic but shallow or deep but a model's opinion; this one is both
-    deep and deterministic, and it answers in ~1.5 s with the compiler's own line number. **A gate that
-    has a compiler available and asks a language model to eyeball the C++ instead is choosing the worse
-    instrument and paying GPU time for it.** A skipped compile (no CLI, no core) is reported as an
-    unknown, never as a pass.
-  - **`arduino-wiring-diagram`** — the diagram is generated in `prepare()`, *before* the judge reads
-    anything, so the evidence states as a fact whether the `.wiring.puml` exists and whether the real
-    PlantUML renderer parses it. Fails on missing or invalid, and on a wall of prose where a rendered
-    diagram was available.
-  - **`arduino-deliverables`** — sketch, README and diagram, checked as files on disk.
-  - **`arduino-quality`** — soft, non-blocking recommendations (named pin constants over magic numbers,
-    `delay()` in `loop()` only when genuinely meant to block, `Serial.begin` baud consistency), raised
-    only when clearly ignored, never invented work.
-  - `.ino`/`.pde` were **missing from `CODE_EXT`** before all this — not cosmetic: an unclassified file
-    gets `kind: 'other'`, and `qaChangedFiles()` **drops** anything of kind `'other'` from the review
-    entirely. An Arduino sketch was invisible to the gate outright.
-  - One more fact no reading can establish: **`analogWrite` on a pin with no hardware PWM**. It compiles
-    perfectly, reviews perfectly, and produces a pin that is only ever fully on or fully off — an RGB
-    LED with eight colours instead of sixteen million.
+- **Project-type bars are chosen by the QA EXECUTOR, not by file shape.** An executor requests bars
+  **by id** from its own deterministic facts — it knows whether an artifact was actually produced and
+  whether a compiler actually ran, and `dimensionsOf` cannot. The criteria themselves live in
+  `prompts/qa/*.txt`; `baselineFor()` **throws** if an executor names an id the table does not have,
+  because a bar nobody can see is a bar the change cannot fail.
+- **A missing code extension makes a language invisible.** An unclassified file gets `kind: 'other'`,
+  and `qaChangedFiles()` **drops** anything of kind `'other'` from the review entirely.
 - **Change detection has a non-git fallback, and it is load-bearing.** `qaChangedFiles()` is
   tool-tracked writes ∪ `git status`, and the git half is what catches files written through `bash`.
   Outside a repo it returns null — so a turn that wrote everything with a heredoc reports **zero changed
   files**, and `qaShouldRun` declines with "nothing changed this turn". **The gate does not fail; it
-  silently does not run**, which is strictly worse and completely invisible. Measured on the Arduino
-  benchmark, whose projects live in fresh non-git directories: three of them shipped sketches that
-  **could not compile**, past a naming bar and a compile probe that both existed and never got to look.
+  silently does not run**, which is strictly worse and completely invisible. Measured on a
+  benchmark whose projects live in fresh non-git directories: three of them shipped code that **could
+  not compile**, past a compile probe that existed and never got to look.
   `filesModifiedSince()` closes it with a bounded mtime scan since the turn began.
 - **Probes** (`qa/probes.ts`, no LLM, read-only) supply the facts a reviewer cannot get by reading: a
   real HTTP GET on loopback **and** on this machine's LAN address (so *up but loopback-only* is its own
@@ -3271,7 +3295,7 @@ Prompts section): `ayin/qaCriteria`, `ayin/qaReview`, `ayin/planTriage`, `ayin/p
 `qa/baseline*` criteria, and `plan/*`. **Env:** `AYIN_QA=0|1`, `AYIN_PLAN=0|1` (`0` kills, `1` forces
 the session toggle on — the only way to exercise either gate headlessly),
 `AYIN_PLAN_GRAPH=0` (the prose document instead of the default actionable plan), `AYIN_PLAN_DIR`,
-`AYIN_QA_PORT`, `AYIN_QA_PORT_DENY`, `AYIN_ARDUINO_CLI`, `AYIN_ARDUINO_FQBN`.
+`AYIN_QA_PORT`, `AYIN_QA_PORT_DENY`.
 
 ### Every message carries its token cost — the server's count, never an estimate
 
@@ -3475,7 +3499,7 @@ families.
 Each tool is `{ name, description, parameters, execute }`; the model calls it by its unique
 name. **Core** (no external deps): `read_file`, `list_dir`, `grep` (ripgrep from `@vscode/ripgrep`, else `rg` on
 PATH, else system grep), `find_files`, `write_file`,
-`str_replace`, `rename`, `bash`, `explore`, `status`, `arduino_db`. **Optional integrations** (inert unless
+`str_replace`, `rename`, `bash`, `explore`, `status`. **Optional integrations** (inert unless
 configured): `diagram`, `web_search`, `jira`, `jira_ticket`, `jira_auth`. See the README table.
 
 ### The I/O surface is sized from the TRANSCRIPTS, not from taste
@@ -3507,7 +3531,7 @@ each of those numbers became a parameter:
 - **`find_files` gains `max_depth`, `modified_since` ("2h", "3d") and `exclude`** — the three reasons a
   shell `find` was still needed.
 
-Left in `bash` deliberately: `docker`, `arduino-cli`, `dotnet`, `npm`, `which` — that is what a shell is
+Left in `bash` deliberately: `docker`, `dotnet`, `npm`, `which` — that is what a shell is
 for. Gate: `npm run check:io`, which asserts each parameter against the number that produced it.
 
 ### `rename` — the language-split tool (`src/tools/rename/`)
@@ -3914,166 +3938,8 @@ the fragment as the whole and reasons confidently from it. So every bound is sta
   - Verified end-to-end against the real model: a first-try `SEQUENCE (6 participants)` (re-validated
     independently, SVG free of embedded error text), and the repair path forced with a stub validator
     — two rejections fed back, success on round 3.
-  - **Arduino wiring does NOT live here.** An earlier version of this tool rendered wiring as validated
-    ASCII text (`isWiringRequest`, a flat sequence-diagram shape). That mode is gone: ASCII boxes-and-
-    arrows cannot show per-pin/per-leg detail or be dragged apart in an editor, and it duplicated
-    `arduino-explain.ts`'s own ungrounded HTML renderer with a second, inconsistent format. Wiring is now
-    exclusively the **`arduino_diagram`** tool below, grounded in the real sketch code and the
-    `arduino_db` catalog and rendered as an editable PUML/SVG. `diagram` itself is back to pure
-    architecture/concept diagrams (sequence/class/component/activity/state/**mindmap** — `mindmap` is the
-    strongest pick for "explain this concept," the most common reason someone reaches for this tool).
-- **`arduino_db`** (`tools/arduino-db.ts`, `tools/arduino-components-data.ts`) — a shipped reference
-  catalog of ~28 common starter-kit components (LEDs, buttons, servos, sensors, displays, drivers, ICs)
-  with a keyword/alias search over it. **Deliberately NOT a RAG pipeline** — no embeddings, no vector
-  store, no chunking: the whole catalog is small enough to score in memory, and "what is this thing and
-  how do I wire it" is answered exactly as well by a keyword scorer as by a vector search, for none of
-  the moving parts. Each entry carries `identify` (how a beginner spots the loose part in a kit pile),
-  `whatItDoes`, `howUsed` (functions/library, digital/analog/PWM/I2C, common gotchas), a `legs[]` array
-  (one physical pin/leg → what it wires to → why), and `wiringNotes` (the single biggest gotcha).
-  Authored by two independent Sonnet passes (inputs/sensors/passive · outputs/displays/comms, split so
-  neither had to cover the other's ground) and reviewed for schema consistency before shipping.
-  - **Scoring is two-tier, on purpose.** `id`/`name`/`alias`/`category` hits are "strong" matches; prose
-    (`identify`/`whatItDoes`/`howUsed`/`wiringNotes`) hits only refine ranking among components a strong
-    field already matched — they never qualify a component on their own. A first cut scored everything
-    into one total, and `check-gates.mjs` caught it immediately: a nonsense query
-    (`"zzz-not-a-real-part-xyz"`) still returned a hit, because "not" and "real" are ordinary English
-    words that show up in nearly every entry's explanatory prose. Splitting the score fixed it.
-  - The agent calls it directly (`query=`/`id=`/`list=1`) while writing or explaining Arduino code —
-    it's the same "don't recall hardware facts from memory" discipline the `api` QA bar already enforces
-    for third-party APIs, applied to component wiring instead. `arduino-diagram.ts` also calls
-    `getArduinoComponent`/`ARDUINO_COMPONENTS` directly to ground its per-component rectangles and the
-    grounding LLM call — same data, two consumers.
-  - **`retrieveCatalog(query)` — prompts RETRIEVE the catalog, they do not dump it.** Every Arduino
-    prompt used to interpolate all 28 entries at full detail: **10,196 characters, ~2,550 tokens, on
-    every plan and every grounding call**, for a project that typically uses three or four of them. That
-    is roughly two dozen irrelevant part descriptions sitting beside the four that matter — precisely
-    the distractor load measured to degrade instruction-following, and worse the longer the input. The
-    keyword scorer was already sitting in the same file; the code next to it ignored it. Now: full
-    entries for what the query selects, a bare-id **index** for the rest (~20 chars each, so the model
-    still knows what exists and can name one), and `arduino_db(id=…)` to fetch any of them in full.
-    Measured on the RGB-LED-plus-button request, the grounding block went **11,849 → 3,757 characters
-    (68% smaller)** with the two relevant components ranked first and second. Retrieval, an index, and a
-    lookup — the shape a RAG system would use, for a corpus small enough that the retriever is a
-    keyword scorer. `limit` is generous on purpose: missing a component the project really uses costs a
-    wrong diagram, carrying one extra costs a few hundred characters, and those are not symmetric.
-- **`arduino-explain`** (`tools/arduino-explain.ts`) is now **pure shared infrastructure** — extraction
-  and grounding only, no rendering. It grew a redundant, format-inconsistent HTML wiring renderer once;
-  that renderer is gone (see `arduino_diagram` below), and this file kept only the deterministic and
-  grounded halves every wiring consumer needs:
-  - **`findSketches`/`isArduinoProject`** walk the tree for `.ino`/`.pde` files or a `platformio.ini`/
-    `sketch.yaml` marker (breadth-first, bounded depth **and** a 5,000-directory read budget — a folder
-    of many files is one read; breadth-first so a deep sibling tree cannot spend the budget before a
-    shallow sketch is seen — Dirent types rather than a
-    stat per file, skips `node_modules`/`.git`/`dist`/`.pio` and every dot directory, follows symlinked
-    directories with one stat per link, returns sketches in path order, and logs
-    `find_sketches_truncated` when the budget runs out) — project-wide, unlike `qa/probes.ts`'s `probeArduinoProject`, which only
-    looks at a turn's *changed* files. `tools.ts#projectKinds` calls `isArduinoProject(root, 2)`: it
-    runs before every session's first model call in whatever cwd ayin was started, and the deep walk
-    from a Windows home directory cost 94 s there. Visible effect: started more than one folder above a
-    sketch (`Projects/` over `Projects/Arduino/x/Blink/Blink.ino`), the session is not classed Arduino,
-    so it gets no Arduino guidance block — and, only if it is ALSO detected as Unity, no Arduino tools
-    (an unknown project keeps every tool). The Arduino tools keep the default depth of 6.
-  - **`extractPinUsage`** (pure, no LLM) regexes over `pinMode`/`digitalWrite`/`digitalRead`/
-    `analogWrite`/`analogRead`/`attachInterrupt`, resolving named constants (`#define`/`const int`)
-    declared in the same file back to their literal pin. **`.attach(pin)` (Servo.h) is matched
-    separately** — a servo sketch never calls `pinMode`/`digitalWrite` on its own pin at all (the
-    library owns pin configuration internally), so without this a sketch built entirely around a servo
-    would report zero pins for its one actual actuator. Caught building the project's own test fixture
-    (a button + servo + RGB LED sketch), not by reading the code. This is regex-level extraction, not a
-    C++ parser — a library's OWN pin-configuration idiom beyond `.attach()` (a NeoPixel strip's
-    constructor argument, an LCD's `begin()`) is a known gap, recorded in `the local tech-debt notes`.
-  - **`groundWiring`** — ONE LLM call per sketch (never parallel across a multi-sketch project — the
-    "one door" discipline applies to a single command exactly as it does to a habit), given the real
-    pins, the sketch source, the README when present, and the full `arduino_db` catalog as the only
-    valid `componentId` values. Validated + repaired the same shape as `diagram.ts`: JSON parse failure
-    or a response naming no pin from the real pin list retries (max 3 rounds, `prompts/arduino/
-    groundWiring.txt` + `groundRepair.txt`); an unrecognized `componentId` is coerced to `"unknown"`
-    rather than retried, and an exhausted/unreachable model degrades to `[]` — **never invents a
-    component the catalog doesn't have**, and never throws, so a down model still yields a diagram
-    (every touched pin still gets a rectangle, honestly labeled "no catalog component matched").
-  - **`readReadme`** (exported) and **README is grounding context when present, never a gate.** A
-    beginner's first sketch usually has no README yet, and blocking a *teaching* tool on documentation
-    that doesn't exist would defeat the tool.
-- **`arduino_diagram`** (`tools/arduino-diagram.ts`) — "teach me my own wiring," as a **validated PlantUML
-  diagram**, the same rendering discipline `diagram.ts` uses (`plantuml -syntax` then `-tsvg`, never
-  reported successful for a file that won't render). The `/arduino-explain` command (name unchanged,
-  output format is not) and the agent-callable `arduino_diagram` tool both call this. Replaces two prior
-  overlapping, ungrounded systems in one change: `diagram.ts`'s old ASCII wiring mode (no per-pin/per-leg
-  detail, not draggable) and this file's own former HTML/breadcrumb renderer (a second, inconsistent
-  format for the same information).
-  - **Shape**: one `rectangle "<board>" <<board>>` containing one nested pin-rectangle per board pin
-    *actually used* by the sketch (plus a synthetic `GND`/`5V` pin when a component leg needs one); one
-    `rectangle <<comp>>` per real component (grouped from `groundWiring`'s per-connection output via
-    `groupByComponent`) containing one nested leg-rectangle per catalog `legs[]` entry, with a `note`
-    carrying `whatItDoes`/`wiringNotes`; wires drawn as labeled arrows (`signal`/`ground`/`power`) between
-    exact pin/leg rectangles. Nested rectangles are what make this **draggable in Inkscape/draw.io** —
-    each stays a distinct SVG group, unlike a flattened picture.
-  - **`matchLeg`** — `groundWiring`'s `leg` field is deliberately **free-form project phrasing** (the
-    prompt asks for e.g. `"cathode"`, `"signal wire"`, never a restatement of the catalog's exact
-    `legName`), so it cannot be looked up by exact string match against `arduino_db`'s `legs[]`. A first
-    draft assumed exact match and silently dropped every wire whose leg text didn't match verbatim —
-    caught in smoke-testing before shipping, not by a user report. Fixed with a normalize-then-score
-    fallback: exact match first, else the catalog leg with the most overlapping words, else the first leg
-    — a connection is **never silently dropped**.
-  - **`board`** comes from the project (`sketch.yaml`'s `default_fqbn`, or `AYIN_ARDUINO_FQBN`, else
-    `arduino:avr:uno`) unless a tool call names one. It selects the **PWM map**, not just the title — the
-    diagram labels each pin with what it can actually do, and marks `analogWrite` on a pin with no
-    hardware PWM. Pins shown are always just what the code touches, never a full physical pinout.
-  - **`regenerateTouchedDiagrams`** is the ONE shared entry point, used by the present executor and by
-    the QA executor's `prepare()`, so "Arduino work necessitates a current wiring diagram" has one
-    implementation rather than two drifting copies. Its `skip` set is how the two gates stay off each
-    other's toes; the QA executor additionally skips sketches whose diagram is already **newer** than
-    the sketch, so a three-pass gate does not redraw an unchanged circuit three times.
-
-  **The 2026-08 rework — every item observed in a rendered image, not reasoned about:**
-
-  | Was | Now |
-  |---|---|
-  | **Series resistors missing entirely.** The catalog says, on the leg itself, that an LED anode connects to *"a PWM pin through a ~220 Ω resistor"*. The renderer drew `pin 9 → red anode`. A beginner following that diagram wires an LED straight to a GPIO pin and destroys one or both. **The catalog had the fact; the picture contradicted it.** | `seriesPartFor()` reads the value out of the catalog's own `connectsTo` prose — one source of truth, no lookup table — and the part is drawn as a real node in the wire: `PIN_9 → 220 Ω → red anode`. A stated range (`~150-220Ω` on the blue channel) stays a range. |
-  | Every box captioned `«pin»` / `«comp»` / `«board»` — internal styling tags rendered as if they were information. | Styling is inline colour (`#back:…;line:…;text:…`), so there are no stereotypes to leak. `hide stereotype` as belt and braces. |
-  | Notes hard-truncated mid-word at 100 characters: *"…get it wrong and none o…"*. The wiring note's second half is its useful half. | `wrapText()` — whole words, wrapped to a column, several lines tall, capped in height rather than amputated. |
-  | Pins in Map-iteration order — `9, 10, 11, GND, 2`, with the ground pin between the signal pins. | Ordered as a human reads a header: digital ascending, then analog, then unresolved constants, then power and ground. |
-  | PWM capability invisible. | Each pin labeled with the calls that drive it and whether the board can actually PWM it. |
-  | Legend was four colour swatches. | A **parts list** (name + how to spot it, straight from the catalog) plus the key plus the board's PWM pins. |
-  | Component legs all identical grey. | An RGB LED's three channels are red/green/blue; ground legs are dark. |
-
-  - **`matchLeg`** — `groundWiring`'s `leg` field is deliberately **free-form project phrasing** (the
-    prompt asks for e.g. `"cathode"`, `"signal wire"`, never a restatement of the catalog's exact
-    `legName`), so it cannot be looked up by exact string match. A first draft assumed exact match and
-    silently dropped every wire whose leg text didn't match verbatim. Fixed with normalize-then-score:
-    exact match first, else the catalog leg with the most overlapping words, else the first leg — a
-    connection is **never silently dropped**.
-  - **Pin extraction sees more than `pinMode`.** Three gaps, all found by benchmark run 1 producing a
-    real, useless artifact:
-    - A pin passed to a **library constructor** (`DHT dht(DHT_PIN, DHT_TYPE)`) is configured inside the
-      library, so the sketch never calls `pinMode` on it. A correct climate-display sketch produced a
-      diagram containing **one rectangle** — the empty board — and no components at all: valid
-      PlantUML, entirely useless. `LIBRARY_PIN_ARGS` is a **curated** map of type → pin argument
-      positions, deliberately not a general "first integer argument" rule, because
-      `LiquidCrystal_I2C lcd(0x27, 16, 2)` takes an address and a geometry and reading those as pins
-      would put fictional wires in a diagram whose entire purpose is to be trustworthy.
-    - **I2C's pins appear nowhere in the source.** They are fixed (A4/A5 on Uno/Nano), so an I2C display
-      was absent from its own wiring diagram — and "SDA→A4, SCL→A5" is exactly what a beginner needs it
-      to say. Added only when the sketch actually includes an I2C library.
-    - `const int led = LED_BUILTIN;` resolved to nothing, so blink's diagram labelled the pin `led`
-      rather than `13`. `CORE_PIN_MACROS` plus one transitive alias pass; only genuinely universal
-      macros belong there, since a guess about a board-specific pin is the recalled hardware fact this
-      whole subsystem refuses to make.
-  - **`esc()`** neutralises Creole in free text. Doubled markup runs (`**`, `__`, `~~`, `//`) get
-    PlantUML's `~` escape; single `_` mid-word does not, because identifiers are full of them
-    (`RED_PIN`, `INPUT_PULLUP`) and escaping every one turns readable source into `RED~_PIN`. This
-    function exists because of a real render bug: a `~` written to mark a PWM pin escaped the `**` that
-    followed it and the label came out as the literal text `**9**`.
-  - **`validatePuml` / `validatePumlFile`** are exported, because "the diagram exists" and "the diagram
-    parses" are different facts and only the second means the file is any use. The QA executor reports
-    the second. Validation runs **before** rendering: a render attempt on invalid source wastes a JVM
-    start and leaves a stale SVG from a previous run looking current.
-  - **Verified against real renders, not assumed.** The reworked renderer was run against the real
-    target project (RGB LED on three PWM pins + a button on pin 2), rendered to PNG with the real
-    `plantuml` binary and **looked at**. That is how the single-line `skinparam rectangle { … }` bug was
-    found — valid-looking source that PlantUML rejects with an unhelpful *"Syntax Error? (Assumed
-    diagram type: sequence)"*. The block form must span several lines; the flat form
-    (`skinparam RectangleRoundCorner 10`) is what the generator emits now.
+  - `diagram` is for architecture/concept diagrams (sequence/class/component/activity/state/**mindmap** —
+    `mindmap` is the strongest pick for "explain this concept").
 - **`web_search`** (`tools/web-search.ts`) — in-process, dependency-free, and **works on a fresh clone
   with no key and nothing to install**. Engines: **SearXNG** first *only when explicitly configured*
   (`AYIN_SEARXNG_URL` / `/set searxng-url`) → **DuckDuckGo** as the default, its `html` endpoint then
@@ -5916,7 +5782,9 @@ can finish — see the warning in `SETUP.md`.
 
 ## Tracing (`trace.ts`) — OpenTelemetry out, one door
 
-Off unless `AYIN_TRACE=on`. Keys alone are not consent: a trace carries whole prompts, file contents and
+Off unless `AYIN_TRACE=on`, or the launch flag `-t` / `--trace` (`index.ts` sets `AYIN_TRACE=on` in the
+environment, so child processes inherit it, and exits 2 when no target is configured: an explicit ask
+that would send nothing must not look like one that is slow to arrive). Keys alone are not consent: a trace carries whole prompts, file contents and
 command output to a third party, and `LANGFUSE_*` / `OTEL_*` are often set machine-wide for something
 else. Target, first match: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` (+
 `OTEL_EXPORTER_OTLP_HEADERS`) — any OTLP/HTTP receiver: Phoenix, LangSmith, Braintrust, a collector — else
@@ -5925,7 +5793,8 @@ else. Target, first match: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER
 
 **Shape.** One trace per turn:
 
-    agent-turn            (agent)       input = the prompt, output = finish(summary), session.id
+    agent-turn            (agent)       input = the prompt, output = finish(summary), session.id,
+                                        tags = every model id that answered, metadata model/provider
     ├─ <purpose>          (generation)  gen_ai.request.model, gen_ai.usage.*, messages in, reply out
     ├─ <tool name>        (tool)        params in, tool output out, ERROR status on throw
     │  └─ <purpose>       (generation)  a model call a tool made (subagent, explore) nests under it
@@ -5936,7 +5805,10 @@ generation — the same reason it holds the only `provider.generate`), and the `
 `agent/dispatch.ts` (the span opens INSIDE the run so the tool's own model calls inherit it through
 `AsyncLocalStorage`). Attribute names are mapped per receiver at export: Langfuse reads
 `langfuse.observation.*` / `langfuse.trace.*`, everything else gets OpenInference `input.value` /
-`output.value` / `openinference.span.kind`; `gen_ai.*` goes to both. No SDK: OTLP/HTTP takes JSON.
+`output.value` / `openinference.span.kind`; `gen_ai.*` goes to both. The model tags — what makes "same
+task, different models" a filter rather than a search — are `langfuse.trace.tags` (+
+`langfuse.trace.metadata.model` / `.provider`) for Langfuse and `tag.tags` for OpenInference, set from
+`llmChat` through `span.root().tag(model)`. No SDK: OTLP/HTTP takes JSON.
 
 **Durability.** Ended spans buffer in memory and are flushed every 5s, at 50 spans or ~2 MB, and at the
 end of every turn (awaited, capped at 3s). A flush writes the batch to `~/.ayin-cli/traces/spool/`
@@ -6118,9 +5990,7 @@ src/
 ├── tools.ts            tool registry (a static array — every tool ships inside this repo)
 │                       + the system prompt assembler
 ├── tools/              explore.ts · status.ts · signals.ts · web-search.ts (DDG keyless; SearXNG if configured) ·
-│                       diagram.ts (validated PlantUML) · send-push.ts ·
-│                       arduino-{db,components-data,explain,diagram,toolchain}.ts
-│                       (toolchain.ts is the one place that knows arduino-cli and PWM pin maps)
+│                       diagram.ts (validated PlantUML) · send-push.ts
 ├── tool-guard.ts       per-turn deny/poll policy + repeat NOTES (a repeat is never refused; the
 │                       ledger carries the earlier answer instead)
 ├── deferral.ts         "the fix is to locate X" is not an answer — one nudge, no LLM
@@ -6136,13 +6006,13 @@ src/
 │   │                   any config↔import mismatch — a declared handler that never runs looks
 │   │                   exactly like support
 │   ├── deliverables.ts glob-ish pattern → "is this file actually on disk"
-│   ├── plan/{base,arduino,greenfield,node,flutter}/  index.ts + config.json — greenfield is an
+│   ├── plan/{base,greenfield,node,flutter,unity}/  index.ts + config.json — greenfield is an
 │   │                   EMPTY directory: the python / typescript / unity / flutter layout, and git
 │   │                   init; node and flutter own their type and add its toolchain (npm install,
 │   │                   and `flutter create` + pub get + build_runner)
-│   ├── qa/{base,arduino,unity,node,flutter}/  index.ts + config.json — the last three are
+│   ├── qa/{base,unity,node,flutter}/  index.ts + config.json — the last three are
 │   │                   factsOnly: a compiler / an analyzer and the project's own suite, no judge
-│   └── present/{base,arduino}/  index.ts + config.json
+│   └── present/base/   index.ts + config.json
 ├── plan/               plan mode for big cross-feature prompts:
 │   ├── survey.ts       the GENERIC project survey (used by the base plan executor)
 │   └── index.ts        size trigger + triage → detect → scaffold → survey → explore → grounding →

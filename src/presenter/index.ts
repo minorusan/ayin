@@ -21,8 +21,7 @@
  * `agent.ts`, not here, since it's about what gets printed, not about the decision itself.
  *
  * PROJECT-TYPE ARTIFACTS. What a presentation owes the user beyond the file list depends on the kind
- * of project: an Arduino turn owes a current wiring diagram (a presentation that points at a stale
- * one is worse than one that points at nothing), a generic project owes nothing extra. That decision
+ * of project; a generic project owes nothing extra. That decision
  * lives in the PRESENT EXECUTOR selected for the detected project type, not here — see
  * `executors/present/`. Presenter's own job is unchanged: classify, then format.
  *
@@ -100,10 +99,10 @@ export interface PresenterOutcome {
   presented: boolean;
   text?: string;
   reason?: string;
-  /** Units (Arduino sketches) whose artifacts this pass regenerated — the caller carries these so a
+  /** Units whose artifacts this pass regenerated — the caller carries these so a
    *  later gate in the same turn does not redo the work. Mirrors `qaPreparedUnits()` in the other
    *  direction; whichever gate runs first tells the second what it already covered. */
-  arduinoRegenerated: Set<string>;
+  regenerated: Set<string>;
 }
 
 interface ParsedPresentation {
@@ -117,8 +116,7 @@ function renderFileList(files: ChangedFile[]): string {
   return files.slice(0, 25).map((f) => `${f.path} [${f.kind}]${f.exists ? '' : ' (deleted)'}`).join('\n') || '(no files)';
 }
 
-/** Brace-scan + shape-check, same tolerant shape as `qa/criteria.ts`'s intent parser and
- *  `arduino-explain.ts`'s `parseConnections` — a model wraps JSON in prose/fences often enough that a
+/** Brace-scan + shape-check, same tolerant shape as `qa/criteria.ts`'s intent parser — a model wraps JSON in prose/fences often enough that a
  *  strict `JSON.parse` on the raw string would reject good answers for a cosmetic reason. */
 export function parsePresentation(raw: string): ParsedPresentation | null {
   const start = raw.indexOf('{');
@@ -144,8 +142,7 @@ export function parsePresentation(raw: string): ParsedPresentation | null {
 
 /**
  * Pure formatter: parsed classification + the project-type executor's artifact lines → the text
- * shown to the user. `artifactLines` used to be a single optional Arduino string; it is a list now
- * because a project type can owe the user more than one artifact, and because which lines exist is
+ * shown to the user. `artifactLines` is a list because a project type can owe the user more than one artifact, and because which lines exist is
  * the executor's business rather than this formatter's.
  */
 export function formatPresentation(goal: string, parsed: ParsedPresentation, artifactLines: string[] = []): string {
@@ -173,7 +170,7 @@ export async function presenterPass(
   files: ChangedFile[],
   skip: Set<string> = new Set(),
 ): Promise<PresenterOutcome> {
-  const none: PresenterOutcome = { presented: false, arduinoRegenerated: new Set() };
+  const none: PresenterOutcome = { presented: false, regenerated: new Set() };
   if (!presenterEnabled()) return { ...none, reason: 'disabled (AYIN_PRESENTER=0)' };
 
   // Same visibility contract as the QA gate's own phases (`qa/index.ts#qaGate`) — a status-bar chip
@@ -210,11 +207,11 @@ export async function presenterPass(
     const ctx = detectProject();
     const executor = presentExecutorFor(ctx);
     let artifactLines: string[] = [];
-    let arduinoRegenerated = new Set<string>();
+    let regenerated = new Set<string>();
     try {
       const produced = await executor.artifacts(ctx, files, skip);
       artifactLines = produced.lines;
-      arduinoRegenerated = produced.handled;
+      regenerated = produced.handled;
       log('INFO', 'presenter_executor', { project: describeProject(ctx), executor: executor.config.id, lines: String(artifactLines.length) });
     } catch (err) {
       // A presentation without its artifact lines is still a presentation. Never let this take the
@@ -224,7 +221,7 @@ export async function presenterPass(
 
     const text = formatPresentation(goal, parsed, artifactLines);
     log('INFO', 'presenter_presented', { files: String(parsed.files?.length ?? 0) });
-    return { presented: true, text, arduinoRegenerated };
+    return { presented: true, text, regenerated };
   } finally {
     endPhase();
   }
