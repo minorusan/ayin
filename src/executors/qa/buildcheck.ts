@@ -14,8 +14,7 @@
  *
  * THE RULE THAT KEEPS IT HONEST: a toolchain that is ABSENT is not a failure. `tsc` with no
  * `node_modules`, `python3` on a machine without it — those are "could not check", reported as a
- * non-hard fact, never as a red gate. This is the arduino-README lesson applied before it can happen
- * again: a hard fact nobody can satisfy does not enforce anything, it burns the fix budget that would
+ * non-hard fact, never as a red gate. A hard fact nobody can satisfy does not enforce anything, it burns the fix budget that would
  * have fixed something real. Only a compiler that RAN and said no fails the gate.
  *
  * ONLY WHAT CHANGED. The probe compiles the turn's own files, not the repository — a whole-project
@@ -121,8 +120,8 @@ function checkRust(ctx: ProjectContext, files: string[]): Attempt {
 }
 
 /**
- * The one entry point. Returns a single fact, or null for a project type this cannot check — Unity and
- * Arduino have their own compile probes and must not be second-guessed by a generic one.
+ * The one entry point. Returns a single fact, or null for a project type this cannot check — Unity has
+ * its own compile probe and must not be second-guessed by a generic one.
  */
 export function buildCheck(ctx: ProjectContext, files: ChangedFile[]): ProbeFact | null {
   // NO LIST IS "NOTHING CHANGED", NOT A CRASH. The interface says `ChangedFile[]` and the one
@@ -138,7 +137,7 @@ export function buildCheck(ctx: ProjectContext, files: ChangedFile[]): ProbeFact
     case 'node': attempt = checkTypescript(ctx, paths); break;
     case 'go': attempt = checkGo(ctx, paths); break;
     case 'rust': attempt = checkRust(ctx, paths); break;
-    // arduino → qa/arduino runs arduino-cli; unity → qa/unity runs csc. flutter and dotnet have no
+    // unity → qa/unity runs csc; flutter → qa/flutter runs the analyzer. dotnet has no
     // probe here yet, and a fact nobody measured is worse than none.
     default: return null;
   }

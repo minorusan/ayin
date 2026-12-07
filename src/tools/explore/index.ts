@@ -24,7 +24,7 @@
 
 import { existsSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
-import { toolLog, toolReport } from '../runtime.js';
+import { toolCallTrace, toolLog, toolReport, toolTrace } from '../runtime.js';
 import { cap, extractTerms } from './terms.js';
 import { parseGrepLine, readSpan, runAll } from './search.js';
 import { TEST_PATH, rankAndTrim } from './rank.js';
@@ -172,6 +172,7 @@ export async function exploreExecute(params: Record<string, string>): Promise<st
   if (cached) {
     toolReport(`explore · already searched ${search.join(', ')} this session — same answer, no re-run`);
     toolLog().info('explore_cache_hit', { project: explorer.id, terms: String(search.length) });
+    try { const t = toolCallTrace(); t.set('project', explorer.id); t.set('cacheHit', true); t.resource('terms', search.length); } catch { /* tracing never throws into the tool */ }
     // The corpus block is NOT cached with the body: it is recomputed here so an `indulge --embed` that
     // finished mid-session shows up on the next call instead of after a restart.
     const knownAgain = await exploreCorpusBlock(root, question);
@@ -183,6 +184,7 @@ export async function exploreExecute(params: Record<string, string>): Promise<st
   }
 
   if (search.length === 0) {
+    try { const t = toolCallTrace(); t.set('project', explorer.id); t.resource('terms', 0); t.resource('factsReturned', 0); t.resource('answered', 0); t.addEval({ key: 'answered', value: 0, condition: 'equal', label: 'nothing found' }); } catch { /* */ }
     return formatResult({
       question, project: explorer.id, findings: [], attempts: [], terms: [], elapsedMs: Date.now() - started,
     });
@@ -191,7 +193,15 @@ export async function exploreExecute(params: Record<string, string>): Promise<st
   // EVERY PROBE FOR EVERY TERM, AT ONCE. Breadth costs milliseconds here, which is the whole reason
   // the model was removed: there is nothing to decide when trying everything is this cheap.
   const planned = search.flatMap((t) => explorer.plan(t, root).map((p) => ({ ...p, term: t })));
-  const results = await runAll(planned.map((p) => ({ strategy: p.strategy, argv: p.argv })), root);
+  const probeTrace = toolTrace('probes', { attrs: { project: explorer.id } });
+  let results: Awaited<ReturnType<typeof runAll>>;
+  try {
+    results = await runAll(planned.map((p) => ({ strategy: p.strategy, argv: p.argv })), root);
+    probeTrace.release({ probes: planned.length, lines: results.reduce((n, r) => n + r.result.lines.length, 0) });
+  } catch (e) {
+    probeTrace.release({ probes: planned.length }, 'error');
+    throw e;
+  }
 
   const attempts: Attempt[] = results.map((r, i) => ({
     strategy: `${planned[i].strategy}(${planned[i].term})`,
@@ -306,7 +316,9 @@ export async function exploreExecute(params: Record<string, string>): Promise<st
   // The non-textual edges — the reason this tool exists rather than being a grep wrapper.
   let glued: Finding[] = [];
   try {
-    glued = await explorer.glue(rankAndTrim(kept, 6), root);
+    const glueTrace = toolTrace('glue');
+    try { glued = await explorer.glue(rankAndTrim(kept, 6), root); glueTrace.release({ glued: glued.length }); }
+    catch (e) { glueTrace.release({ glued: 0 }, 'error'); throw e; }
   } catch (e) {
     toolLog().warn('explore_glue_failed', { error: e instanceof Error ? e.message : String(e) });
   }

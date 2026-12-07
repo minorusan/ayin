@@ -47,12 +47,6 @@ const PROMISE = new RegExp([
   // English: I'll / let me / I am going to / one moment …
   String.raw`\b(?:i(?:'m| am)\s+going\s+to|i'?ll|i\s+will|let\s+me(?!\s+know\b)|allow\s+me\s+to|give\s+me\s+a\s+(?:second|moment|minute))\b`,
   String.raw`\b(?:one\s+(?:second|moment)|hold\s+on|stand\s+by|coming\s+right\s+up)\b`,
-  // A stated NEED is the same promise in other words — the dense qwen3.8 phrasing (2026-11-02,
-  // sessions 7db5c2e1 + 40017efd): "Now I need: how `chatOnce` is called…", "I need to see how…".
-  // The MoE said "Let me", so the list never had to know this. NOT "I need you…" (that asks the
-  // operator, and asking must end the turn) and not "needed" (\b fails mid-word: a past report).
-  String.raw`\bi\s+(?:still\s+|now\s+|also\s+|first\s+)?need(?!\s+(?:you|your)\b)\b`,
-  String.raw`\bi\s+(?:have|want)\s+to\s+(?:see|check|read|look|find|inspect|verify|confirm|understand|review)\b`,
   // Russian / Ukrainian. NO `\b` HERE, deliberately: JavaScript's word boundary is ASCII-only, so
   // `\bсейчас\b` never matches — there is no boundary between the start of a string and a Cyrillic
   // letter as far as `\b` is concerned. Every Cyrillic case in the gate failed on exactly that.
@@ -64,6 +58,58 @@ const PROMISE = new RegExp([
   String.raw`(?<!\p{L})(?:попробую|спробую|подивлюся|посмотрю)`,
   String.raw`(?<!\p{L})(?:мне\s+(?:ещё\s+|еще\s+)?(?:нужно|надо)|мені\s+(?:ще\s+)?(?:треба|потрібно))(?!\p{L})`,
 ].join('|'), 'iu');
+
+/**
+ * A stated NEED is the same promise in other words — the dense qwen3.8 phrasing: "Now I need: how
+ * `chatOnce` is called…", "I need to see how…". NOT "I need you…" (that asks the operator, and asking
+ * must end the turn), not "I need to know / ask" (a request for input), and not "needed" (\b fails
+ * mid-word: a past report). Like `NECESSITY` it yields to the question exclusion in `isPromise`.
+ */
+const NEED = new RegExp([
+  String.raw`\bi\s+(?:still\s+|now\s+|also\s+|first\s+)?need(?!\s+(?:you|your)\b)(?!\s+to\s+(?:know|ask)\b)\b`,
+  String.raw`\bi\s+(?:have|want)\s+to\s+(?:see|check|read|look|find|inspect|verify|confirm|understand|review)\b`,
+].join('|'), 'iu');
+
+/** A sentence to strip before looking for a delivered anchor — a promise, or a stated need. */
+const promiseOrNeed = (s: string): boolean => PROMISE.test(s) || NEED.test(s);
+
+/**
+ * NECESSITY IS A PROMISE TOO — "I need to check the config." And then the turn ended.
+ *
+ * `PROMISE` was written from future-tense phrasings, and the commonest way a model stops short is not
+ * future tense at all: "I need to look at how the router registers these", "I have to verify the
+ * migration first", "We need to update the caller as well". Same substitution of the sentence for the
+ * call, and on an answering turn `reportsRatherThanPromises` waved every one of them through as the
+ * finished answer, because nothing here recognised them.
+ *
+ * Kept apart from `PROMISE` because it has its own false positives, and each exclusion is one:
+ *   · a QUESTION ("Do I need to restart the server?") asks the operator — a legitimate stop;
+ *   · "I need to KNOW which environment you mean" / "I need to ASK" is a request for input, not work;
+ *   · "I should NOTE / MENTION / have …" and "I must SAY / ADMIT" are prose, not intent.
+ */
+const NECESSITY = new RegExp([
+  String.raw`\b(?:i|we)\s+(?:still\s+|now\s+|first\s+|also\s+|just\s+|really\s+)?(?:need|have|got)\s+to\s+(?!(?:know|ask|admit|say)\b)`,
+  String.raw`\b(?:i|we)\s+(?:must|should)\s+(?!(?:note|mention|add|say|point|clarify|stress|emphasi[sz]e|admit|have|be)\b)`,
+  String.raw`\b(?:i'?m|i\s+am|we'?re|we\s+are)\s+(?:about|gonna|going)\s+to\b|\b(?:i'?m|we'?re)\s+gonna\b`,
+  String.raw`\b(?:i|we)\s+(?:want|would\s+like)\s+to\s+(?!(?:know|ask|say|note|mention|clarify)\b)|\b(?:i|we)'d\s+like\s+to\s+(?!(?:know|ask|say|note|mention|clarify)\b)`,
+  String.raw`\b(?:let's|let\s+us|we'll|we\s+will)\b`,
+  // Russian / Ukrainian: «Мне нужно проверить…», «Надо сначала посмотреть…», «Треба перевірити…».
+  String.raw`(?<!\p{L})(?:мне\s+|мені\s+)?(?:нужно|надо|треба|потрібно)\s+(?:ещё\s+|еще\s+|сначала\s+|спочатку\s+|ще\s+)?(?:провер|посмотр|глян|найти|найд|запуст|исправ|перепис|созда|добав|прочит|изуч|перевір|подивит|знайти|виправ|додати)`,
+].join('|'), 'iu');
+
+/**
+ * Typographic apostrophes are what a model actually emits as often as not — "I’ll check" — and
+ * `i'?ll` does not match `’`. Normalised here once rather than spelled into every alternative.
+ */
+const normalizeQuotes = (s: string): string => s.replace(/[‘’ʼ`]/g, "'");
+
+/** Is this (last) sentence an announcement of work rather than a report of it? */
+export function isPromise(sentence: string): boolean {
+  const s = normalizeQuotes(sentence.trim());
+  if (PROMISE.test(s)) return true;
+  if (/\?\s*$/.test(s)) return false;     // a question to the operator is a legitimate stop
+  return NEED.test(s) || NECESSITY.test(s);
+}
 
 /**
  * A promise that is really a completed statement of intent, delivered in the same reply.
@@ -102,9 +148,9 @@ function outsidePromises(text: string): string {
     inPromisedList = false;
     kept.push(line);
     const t = line.trim();
-    if (t.endsWith(':') && PROMISE.test(lastSentence(t))) inPromisedList = true;
+    if (t.endsWith(":") && promiseOrNeed(lastSentence(t))) inPromisedList = true;
   }
-  return kept.join('\n').split(SENTENCE_SPLIT).filter((p) => !PROMISE.test(p)).join(' ');
+  return kept.join('\n').split(SENTENCE_SPLIT).filter((p) => !promiseOrNeed(p)).join(' ');
 }
 
 /**
@@ -141,7 +187,7 @@ export function announcedWithoutActing(text: string, didWork: boolean): boolean 
   if (!trimmed || trimmed.length > MAX_CHARS) return false;
   const last = lastSentence(trimmed);
   if (!last || deliversInline(last)) return false;
-  if (!PROMISE.test(last)) return false;
+  if (!isPromise(last)) return false;
 
   /**
    * AN ANCHOR OUTSIDE THE PROMISE MEANS IT DELIVERED FIRST.
@@ -286,7 +332,7 @@ export function promisesTheReportItself(text: string): boolean {
   const trimmed = (text ?? '').trim();
   if (!trimmed || trimmed.length > MAX_CHARS) return false;
   const last = lastSentence(trimmed);
-  if (!last || !PROMISE.test(last)) return false;
+  if (!last || !isPromise(last)) return false;
   // The OBJECT of the promise is prose, not an inspection. Deliberately narrow: these are the words
   // for handing over an answer, and none of them names a tool.
   return /\b(report|write\s+(?:it|this|that|them)?\s*up|summar(?:y|ise|ize)|findings|answer|conclusion|verdict|assessment|feedback|write-?up)\b/i.test(last);
@@ -301,7 +347,7 @@ export function promisesTheReportItself(text: string): boolean {
  */
 export function endsOnPromise(text: string): boolean {
   const last = lastSentence(text ?? '');
-  return !!last && PROMISE.test(last) && !promisesTheReportItself(text);
+  return !!last && isPromise(last) && !promisesTheReportItself(text);
 }
 
 /**
@@ -350,6 +396,6 @@ export function announcesNextAction(text: string): boolean {
   const trimmed = (text ?? '').trim();
   if (!trimmed || trimmed.length > MAX_CHARS) return false;
   const last = lastSentence(trimmed);
-  if (!last || !PROMISE.test(last)) return false;
+  if (!last || !isPromise(last)) return false;
   return !hasConcreteAnchor(outsidePromises(trimmed));
 }

@@ -1,0 +1,3 @@
+Implement the decision below in this repository. Every change it calls planned, pending, or not yet done is your task: make each one, then verify it on disk. Only when it describes no change at all (an answer, a configuration fact, works as designed) do you instead check its claims against the code and report what you found.
+
+{{BRIEF}}

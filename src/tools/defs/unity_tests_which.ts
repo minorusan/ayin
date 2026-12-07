@@ -14,8 +14,12 @@
  */
 
 import type { Tool } from '../base.js';
+import { toolCallTrace, type ToolTrace } from '../runtime.js';
 import { projectRoot } from '../../qa/probes.js';
 import { buildAsmdefIndex, compiledState, isUnityProject, unityHasProjectOpen } from '../../testrun/asmdef.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 export const tool: Tool = {
   name: 'unity_tests_which',
@@ -43,6 +47,11 @@ export const tool: Tool = {
     if (!tests.length) return `No test assembly matches "${params.filter}". ${all.length} exist — call again with no filter to see them.`;
 
     const compiled = compiledState(repo, tests);
+    rec((t) => {
+      t.resource('assemblies', all.length);
+      t.resource('items', tests.length);
+      t.resource('stale', compiled.filter((c) => !c.dll || c.stale).length); // need batch mode
+    });
     const stateOf = (name: string): string => {
       const c = compiled.find((x) => x.asmdef.name === name);
       if (!c || !c.dll) return 'NOT COMPILED — needs batch mode';

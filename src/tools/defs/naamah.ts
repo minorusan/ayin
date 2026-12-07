@@ -16,6 +16,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import type { Tool } from '../base.js';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 import { entangle, entangledTo, gateAdoption, nextBrief } from '../../entangle/index.js';
 
 /** Where naamah lives, resolved from this build rather than assumed to be on PATH. */
@@ -26,8 +27,17 @@ function naamahBin(): string {
 /** Run a naamah subcommand and hand back what it said, exit code included. */
 async function naamah(args: string[], cwd: string): Promise<{ code: number; out: string }> {
   const { spawnSync } = await import('node:child_process');
-  const r = spawnSync(process.execPath, [naamahBin(), ...args], { cwd, encoding: 'utf-8' });
-  return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
+  const phase = toolTrace('naamahCli', { attrs: { cmd: args[0] ?? '' } });
+  try {
+    const r = spawnSync(process.execPath, [naamahBin(), ...args], { cwd, encoding: 'utf-8' });
+    const code = r.status ?? 1;
+    const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
+    phase.release({ exitCode: code, outChars: out.length }, code === 0 ? 'ok' : 'error');
+    return { code, out };
+  } catch (e) {
+    phase.release({}, 'error');
+    throw e;
+  }
 }
 
 /**
@@ -245,4 +255,23 @@ export const tool: Tool = {
       return `Error: could not write ${target} — ${err instanceof Error ? err.message : String(err)}`;
     }
   },
+};
+
+// Trace the outcome on the call's own node. `refused` / `error` are read off the reply's first word.
+const runTool = tool.execute.bind(tool);
+tool.execute = async (params, ctx) => {
+  const out = await runTool(params, ctx);
+  try {
+    const t = toolCallTrace();
+    t.set('op', (params.op ?? 'sketch').trim().toLowerCase() || 'sketch');
+    if (params.file) t.set('file', params.file);
+    const refused = /^Refused/.test(out);
+    const errored = /^Error/.test(out);
+    t.resource('refused', refused ? 1 : 0);
+    t.resource('failed', errored ? 1 : 0);
+    t.resource('outChars', out.length);
+    if (refused) t.set('reason', out.slice(0, 120));
+    t.addEval({ key: 'failed', value: 0, condition: 'more', label: 'tool returned an error' });
+  } catch { /* tracing never throws into the tool */ }
+  return out;
 };

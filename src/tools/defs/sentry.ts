@@ -1,5 +1,9 @@
 import type { Tool } from '../base.js';
+import { toolCallTrace, type ToolTrace } from '../runtime.js';
 import { askSentry } from '../connectors/sentry/loop.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 /**
  * A CONNECTOR: `execute` runs its own agentic loop against the Sentry API, so the outer agent asks in
@@ -25,6 +29,13 @@ export const tool: Tool = {
   },
   async execute(params) {
     if (!params.question) return 'Error: question required';
-    return askSentry(params.question);
+    rec((t) => {
+      t.count('httpCalls', 0);
+      t.count('httpErrors', 0);
+      t.addEval({ key: 'httpErrors', value: 0, condition: 'more', label: 'HTTP errors' });
+    });
+    const answer = await askSentry(params.question);
+    rec((t) => t.set('status', 'answered'));
+    return answer;
   },
 };

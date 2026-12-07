@@ -158,9 +158,8 @@ export const unityPlanExecutor: PlanExecutor = {
   /**
    * The facts, and they are the reason this executor exists.
    *
-   * Not retrieved against the request, unlike the Arduino catalog: this is ~1.5k characters of rules
-   * that apply to every Unity change there is, where the catalog was 10k of components of which four
-   * mattered. There is nothing here to filter — the Addressables paragraph is the one conditional
+   * Not retrieved against the request: this is ~1.5k characters of rules that apply to every Unity
+   * change there is. There is nothing here to filter — the Addressables paragraph is the one conditional
    * part, and it is conditional on the PROJECT, not on the wording of the request.
    */
   grounding(ctx: ProjectContext): string {

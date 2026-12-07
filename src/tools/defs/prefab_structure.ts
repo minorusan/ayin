@@ -1,10 +1,13 @@
 import type { Tool } from '../base.js';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { resolveAgainstCwd } from '../lib.js';
 import { isInspectable } from '../../prefab/map.js';
 import { projectRootFor } from '../../prefab/edit.js';
 import { deleteFromPrefab, reparentInPrefab, type StructureRequest } from '../../prefab/structure.js';
-import { toolLog } from '../runtime.js';
+import { toolCallTrace, toolLog, type ToolTrace } from '../runtime.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 /**
  * `prefab_structure` — move or remove an object in a Unity asset, as opposed to changing one value.
@@ -45,6 +48,14 @@ export const tool: Tool = {
       : op === 'delete' ? deleteFromPrefab(req)
         : { ok: false as const, error: `unknown op "${params.op}" — it is reparent or delete` };
 
+    rec((t) => {
+      t.set('op', op);
+      t.resource('bytes', statSync(abs, { throwIfNoEntry: false })?.size ?? 0);
+      t.resource('edits', result.ok && !result.dryRun ? 1 : 0);
+      t.resource('refused', result.ok ? 0 : 1);
+      if (!result.ok) t.set('reason', result.error.slice(0, 200));
+      t.addEval({ key: 'refused', value: 0, condition: 'more', label: 'edit refused' });
+    });
     if (!result.ok) return `Refused: ${result.error}`;
     toolLog().info('prefab_structure_done', { op, dryRun: String(Boolean(req.dryRun)) });
     return result.dryRun

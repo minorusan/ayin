@@ -251,11 +251,11 @@ for (const [request, type, label, manifest, owner] of [
 console.log('\n— a directory that HOLDS projects is not a project —');
 {
   // The reproduced failure: standing in a folder of ten projects, "build a Python website in
-  // testwebsite-2" found a sibling's Arduino/2/Janitor/Janitor.ino three levels down and planned the
-  // whole container as an Arduino project, catalog and all.
+  // testwebsite-2" found a sibling's project file three levels down and planned the whole container
+  // as that sibling's type.
   const container = mkdtempSync(join(tmpdir(), 'ayin-container-'));
-  mkdirSync(join(container, 'Arduino', '2', 'Janitor'), { recursive: true });
-  writeFileSync(join(container, 'Arduino', '2', 'Janitor', 'Janitor.ino'), 'void setup(){}\n');
+  mkdirSync(join(container, 'apps', '2', 'mobile'), { recursive: true });
+  writeFileSync(join(container, 'apps', '2', 'mobile', 'pubspec.yaml'), 'name: mobile\n');
   mkdirSync(join(container, 'webthing'), { recursive: true });
   writeFileSync(join(container, 'webthing', 'package.json'), '{"name":"webthing"}\n');
   mkdirSync(join(container, 'pything'), { recursive: true });
@@ -263,7 +263,7 @@ console.log('\n— a directory that HOLDS projects is not a project —');
 
   const request = 'Build a Python website in testwebsite-2 displaying weather for a city';
   const bare = detectProject(container, request);
-  ok(bare.type !== 'arduino', 'a sibling project\'s sketch no longer decides the container\'s type', `got ${bare.type}`);
+  ok(bare.type !== 'flutter', 'a sibling project\'s manifest no longer decides the container\'s type', `got ${bare.type}`);
   ok(!bare.greenfield, 'and the container is not itself scaffolded — nothing git-inits a folder of projects', `greenfield=${bare.greenfield}`);
 
   const ctx = detectProject(container, request, 'testwebsite-2');
@@ -347,7 +347,9 @@ inEmptyDir((dir) => {
     inEmptyDir((d) => {
       const c = detectProject(d, request);
       const e = planExecutorFor(c);
-      e.scaffold(c);
+      // No background pub get: it would still hold the temp dir when it is deleted (EPERM on Windows),
+      // and the file table is all this loop asks about.
+      e.scaffold(c, { deferToolchain: true });
       const required = e.deliverables(c).filter((x) => x.required).map((x) => x.patterns[0]);
       const literal = required.filter((p) => !p.includes('*'));
       const absent = literal.filter((p) => !existsSync(join(d, p)));
@@ -405,7 +407,8 @@ inEmptyDir((dir) => {
     const dir = ensureAyinDir(d, 'plans');
     ok(dir === join(d, '.ayin', 'plans'), 'plans resolve under .ayin/', dir);
     ok(existsSync(join(d, '.ayin', '.gitignore')), 'and the directory carries its own .gitignore');
-    ok(readFileSync(join(d, '.ayin', '.gitignore'), 'utf-8').trim().endsWith('*'),
+    // `*` ignores everything; `!ayin.md` keeps the repo's rules file committable (rules.ts).
+    ok(readFileSync(join(d, '.ayin', '.gitignore'), 'utf-8').split(/\r?\n/).some((l) => l.trim() === '*'),
       'which ignores everything under it, so the operator\'s own .gitignore is untouched');
     ok(ensureAyinDir(d, 'reports') === join(d, '.ayin', 'reports'), 'reports resolve there too');
     // The proof that matters: a repo with .ayin/ full of artefacts still reads as clean.

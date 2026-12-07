@@ -1,0 +1,2 @@
+That names what to look for, not what you found — which leaves the work where it started.
+You have the tools. Run the search now and answer from what it returns: the file, the line, and the change. If you look and genuinely cannot determine it, say exactly that and say what blocked you.

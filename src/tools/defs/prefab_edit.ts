@@ -1,9 +1,13 @@
 import type { Tool } from '../base.js';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { toolCallTrace, type ToolTrace } from '../runtime.js';
 import { resolveAgainstCwd } from '../lib.js';
 import { isInspectable } from '../../prefab/map.js';
 import { projectRootFor, setPrefabProperty } from '../../prefab/edit.js';
 import { resolveProject } from '../explore/index.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 export const tool: Tool = {
     name: 'prefab_edit',
@@ -42,6 +46,13 @@ export const tool: Tool = {
         value: params.value,
         asset: params.asset?.trim() || undefined,
         dryRun: /^(true|1|yes|on)$/i.test((params.dry_run ?? '').trim()),
+      });
+      rec((t) => {
+        t.resource('bytes', statSync(abs, { throwIfNoEntry: false })?.size ?? 0);
+        t.resource('edits', result.ok && !result.dryRun ? 1 : 0);
+        t.resource('refused', result.ok ? 0 : 1);
+        if (!result.ok) t.set('reason', result.error.slice(0, 200));
+        t.addEval({ key: 'refused', value: 0, condition: 'more', label: 'edit refused' });
       });
       if (!result.ok) return `Refused: ${result.error}`;
       return result.dryRun

@@ -1,6 +1,7 @@
 import type { Tool } from '../base.js';
 import { runSubagent } from '../../subagents.js';
 import { notePhaseWorked } from '../../plan/progress.js';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 
 /**
  * Hand a WHOLE stage of the work to a fresh agent.
@@ -45,19 +46,42 @@ export const tool: Tool = {
   ],
   async execute(params, ctx) {
     const task = String(params.task ?? '').trim();
-    if (!task) return 'Error: task required';
+    if (!task) {
+      try { const t = toolCallTrace(); t.resource('refused', 1); t.set('reason', 'task required'); } catch { /* */ }
+      return 'Error: task required';
+    }
 
     // NARRATION, because a stage of the work is minutes long and a silent one looks hung — and the
     // child's own progress turned out to be exactly what to narrate. It was already being printed to
     // stdout and thrown away until the run finished; `onStatus` forwards it line by line instead, so
     // the card shows what the child is doing while it does it rather than 5m30s of nothing.
     ctx?.onStatus('delegating…');
-    const result = await runSubagent(task, {
-      cwd: params.cwd ? String(params.cwd) : undefined,
-      plan: params.plan ? String(params.plan) : undefined,
-      signal: ctx?.signal,
-      onStatus: ctx?.onStatus,
-    });
+    const phase = toolTrace('subagentProcess', { attrs: { hasPlan: Boolean(params.plan) } });
+    let result: Awaited<ReturnType<typeof runSubagent>>;
+    try {
+      result = await runSubagent(task, {
+        cwd: params.cwd ? String(params.cwd) : undefined,
+        plan: params.plan ? String(params.plan) : undefined,
+        signal: ctx?.signal,
+        onStatus: ctx?.onStatus,
+      });
+      phase.release({ toolCalls: result.toolCalls, ms: result.ms }, result.ok ? 'ok' : 'error');
+    } catch (e) {
+      phase.release({}, ctx?.signal?.aborted ? 'canceled' : 'error');
+      throw e;
+    }
+    try {
+      const t = toolCallTrace();
+      t.set('hasPlan', Boolean(params.plan));
+      t.resource('taskChars', task.length);
+      t.resource('toolCalls', result.toolCalls);
+      t.resource('ok', result.ok ? 1 : 0);
+      t.resource('reportChars', result.report?.length ?? 0);
+      t.resource('childMs', result.ms);
+      t.addEval({ key: 'ok', value: 0, condition: 'equal', label: 'subagent failed' });
+      // A "successful" child with zero tool calls described the work rather than doing it.
+      t.addEval({ key: 'toolCalls', value: 0, condition: 'equal', label: 'child made no tool calls' });
+    } catch { /* tracing never throws into the tool */ }
     ctx?.onStatus(result.ok ? `done — ${result.toolCalls} tool call(s)` : 'failed');
 
     // THE STATS LINE IS NOT DECORATION. A subagent that reports success having made zero tool calls did

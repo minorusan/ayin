@@ -525,8 +525,10 @@ export class ChatLog {
         // card from the tail of the current one — separating on every tool message would split cards
         // down the middle. The ▸ header is the card boundary: blank before it, nothing before a result.
         if (startsToolCard(msg.content)) lines.push('');
+        // A diff card is wrapped by PAINTED width: its bands carry tags, and `wrapPre` would cut them.
+        const wrap = isDiffCard(msg.content) ? wrapDiffLine : wrapPre;
         for (const raw of foldToolCard(msg.content).split('\n')) {
-          for (const line of wrapPre(raw, usableCols() - TOOL_INDENT.length)) {
+          for (const line of wrap(raw, usableCols() - TOOL_INDENT.length)) {
             lines.push(`${TOOL_INDENT}${line}`);
           }
         }
@@ -538,8 +540,11 @@ export class ChatLog {
         // line, every `/set` confirmation and every "not configured, run X" instruction were all but
         // invisible. A notice nobody can read is not quiet, it is missing. Quietness comes from the `·`
         // gutter and the lack of a speaker glyph; it does not need to come from contrast too.
+        // An `interim` notice (the end-of-turn timing line) is bleached like an interim reply: there to
+        // be found, not to be read — every turn's chatter must not compete with the answer above it.
+        const fg = msg.interim ? bleached(theme.subtle, INTERIM_BLEACH) : theme.subtle;
         wrapPlain(msg.content, usableCols() - GUTTER.length - 2).forEach((line, i) => {
-          lines.push(`${GUTTER}{${theme.subtle}-fg}${i === 0 ? '· ' : '  '}${line}{/}`);
+          lines.push(`${GUTTER}{${fg}-fg}${i === 0 ? '· ' : '  '}${line}{/}`);
         });
       }
     }
@@ -753,6 +758,8 @@ function omissionNote(hiddenLines: number, hiddenChars: number): string {
  * this file knows nothing about.
  */
 const FOLD_LINES = 5;
+/** An edit card's fold: a typical change with its context, still well short of a screen. */
+const DIFF_FOLD_LINES = 24;
 let toolFolded = true;
 
 /** Flip the fold. Returns the new state so the caller can say which way it went. */
@@ -786,15 +793,18 @@ function foldMarker(hidden: number): string {
 }
 
 /** One card, capped. Returns it unchanged when folding is off or it already fits. */
-function foldToolCard(content: string): string {
+export function foldToolCard(content: string): string {
   if (!toolFolded) return content;
+  // An edit folds at DIFF_FOLD_LINES, not 5: five lines of a diff were its header, its hunk marker and
+  // three lines of context — the fold hid the change and showed everything around it.
+  const limit = isDiffCard(content) ? DIFF_FOLD_LINES : FOLD_LINES;
   const out: string[] = [];
   let shown = 0;
   let hidden = 0;
   let markerAt = -1;
   for (const line of content.split('\n')) {
     if (isCardFurniture(line)) { out.push(line); continue; }
-    if (shown < FOLD_LINES) { out.push(line); shown++; continue; }
+    if (shown < limit) { out.push(line); shown++; continue; }
     if (markerAt < 0) markerAt = out.length;
     hidden++;
   }
@@ -954,10 +964,12 @@ export function formatToolResultForChat(tool: string, content: string, elapsedMs
   // at two layers meant a diff could lose lines twice, and the operator could not tell which cut had
   // eaten what. One bound, at the producer, announced in the text — and the renderer paints all of
   // what it is given. An edit is the thing you most need to read in full.
-  const rendered = content.split('\n')
-    .map(styleDiffLine)
-    .filter((l): l is string => l !== null);
-  return rendered.join('\n') + toolFooter(tool, content, elapsedMs);
+  //
+  // …UP TO A POINT, set by what fits a screen: a diff that did not come from `buildUnifiedDiff` (a tool
+  // writing its own) has no producer cap, and 3000 painted lines bury the answer above them. Past
+  // DIFF_CARD_MAX_BODY the card keeps its head and tail and says what it cut; the full text stays in the
+  // artifact behind Ctrl+O.
+  return renderDiffCard(content) + toolFooter(tool, content, elapsedMs);
 }
 
 /**
@@ -994,28 +1006,139 @@ export function formatGateCardForChat(
   return [head, ...lines, foot].filter(Boolean).join('\n');
 }
 
-/** One diff line, styled. Returns null for the `---`/`+++` headers, which carry nothing readable. */
-function styleDiffLine(line: string): string | null {
-  const escaped = escapeBlessedTags(line);
-  // `diff --git a/x b/x` is the header now; `File: x` is kept for the older shape so a diff built
-  // anywhere else still renders.
-  if (line.startsWith('diff --git ') || line.startsWith('File: ')) {
-    return `{bold}{${theme.diffFileFg}-fg}{${theme.diffFileBg}-bg} ${escaped} {/${theme.diffFileBg}-bg}{/}`;
+/**
+ * THE EDIT CARD — what a diff looks like in the transcript.
+ *
+ * It was the raw unified diff, line-styled: a `diff --git a/<long path> b/<long path>` bar, an `@@`
+ * line, then lines with no numbers. Measured on a real `str_replace`: the bar wrapped and lost its
+ * colour mid-tag, and the 5-line fold counted the header, the `@@` and the three leading context lines —
+ * so the card showed context and HID THE CHANGE, the one line anybody wanted to see.
+ *
+ * Now: one header naming the file and the counts, then every line with its number — the NEW file's for
+ * context and additions, the OLD file's for deletions — additions and deletions on a solid band padded
+ * to one width so a block reads as a block, and `⋮` between hunks (with the enclosing declaration, as
+ * git puts it after `@@`). Context is whatever the producer kept (`buildUnifiedDiff`: 3 lines).
+ */
+const DIFF_CARD_MAX_BODY = 60;
+const DIFF_CARD_HEAD = 44;
+const DIFF_CARD_TAIL = 12;
+/** The header glyph — also how the paint path recognises a diff card (`isDiffCard`). */
+const DIFF_CARD_GLYPH = '±';
+
+interface DiffRow { kind: 'add' | 'del' | 'ctx' | 'sep'; n?: number; text: string }
+
+export function isDiffCard(content: string): boolean {
+  return stripBlessedTags(content.split('\n', 1)[0] ?? '').startsWith(`${DIFF_CARD_GLYPH} `);
+}
+
+function renderDiffCard(content: string): string {
+  let path = '';
+  const notes: string[] = [];
+  const rows: DiffRow[] = [];
+  let added = -1;
+  let removed = -1;
+  let oldNo = 0;
+  let newNo = 0;
+  let hunks = 0;
+  for (const line of content.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      const m = /^diff --git a\/(.*) b\/\1$/.exec(line);
+      path = m ? m[1] : line.slice('diff --git '.length);
+      continue;
+    }
+    if (line.startsWith('File: ') && !path) { path = line.slice('File: '.length); continue; }
+    if (line.startsWith('--- ') || line.startsWith('+++ ')) continue;
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/.exec(line);
+    if (hunk || line.startsWith('@@')) {
+      oldNo = hunk ? Number(hunk[1]) : oldNo;
+      newNo = hunk ? Number(hunk[2]) : newNo;
+      if (hunks++ > 0) rows.push({ kind: 'sep', text: hunk?.[3] ?? '' });
+      continue;
+    }
+    const stat = /^\d+ files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/.exec(line);
+    if (stat) { added = Number(stat[1] ?? 0); removed = Number(stat[2] ?? 0); continue; }
+    if (hunks > 0 && line.startsWith('+')) { rows.push({ kind: 'add', n: newNo++, text: line.slice(1) }); continue; }
+    if (hunks > 0 && line.startsWith('-')) { rows.push({ kind: 'del', n: oldNo++, text: line.slice(1) }); continue; }
+    if (hunks > 0 && line.startsWith(' ')) { rows.push({ kind: 'ctx', n: newNo++, text: line.slice(1) }); oldNo++; continue; }
+    if (line.trim()) notes.push(line);
   }
-  if (line.startsWith('--- ') || line.startsWith('+++ ')) return null;
-  // The stat line and the cut notice are ABOUT the diff, not part of it: dim, so the eye goes to the
-  // coloured body first and finds the counts where git puts them.
-  if (/^\d+ file changed, /.test(line)) return `{${theme.dim}-fg}${escaped}{/}`;
-  if (line.startsWith('… ') || line.startsWith('(whitespace only')) return `{${theme.dim}-fg}${escaped}{/}`;
-  if (line.startsWith('@@')) {
-    return `{${theme.diffHunkFg}-fg}{${theme.diffHunkBg}-bg} ${escaped} {/${theme.diffHunkBg}-bg}{/}`;
+  if (added < 0) added = rows.filter((r) => r.kind === 'add').length;
+  if (removed < 0) removed = rows.filter((r) => r.kind === 'del').length;
+
+  const lines = (n: number, what: string): string => `${what} ${n} line${n === 1 ? '' : 's'}`;
+  const counts = [added ? lines(added, 'added') : '', removed ? lines(removed, 'removed') : '']
+    .filter(Boolean).join(', ') || (rows.length ? 'no line changes' : '');
+  const head = `{${theme.ok}-fg}${DIFF_CARD_GLYPH}{/} {bold}${escapeBlessedTags(path || '(file)')}{/bold}`
+    + (counts ? `  {${theme.dim}-fg}${counts}{/}` : '');
+
+  // One cut, head + tail, announced — a diff's end matters as often as its beginning.
+  let shown: Array<DiffRow | null> = rows;
+  let cut = 0;
+  if (rows.length > DIFF_CARD_MAX_BODY) {
+    cut = rows.length - DIFF_CARD_HEAD - DIFF_CARD_TAIL;
+    shown = [...rows.slice(0, DIFF_CARD_HEAD), null, ...rows.slice(-DIFF_CARD_TAIL)];
   }
-  if (line.startsWith('+') && !line.startsWith('+++')) {
-    return `{${theme.diffAddFg}-fg}{${theme.diffAddBg}-bg} ${escaped} {/${theme.diffAddBg}-bg}{/}`;
+  const numW = String(Math.max(1, ...rows.map((r) => r.n ?? 0))).length;
+  const avail = Math.max(20, usableCols() - TOOL_INDENT.length - 1);
+  const bandW = Math.min(avail, Math.max(0, ...rows.map((r) => numW + 2 + r.text.length)));
+  const body = shown.map((r) => {
+    if (!r) return `{${theme.dim}-fg}${' '.repeat(numW)} … ${cut} more line${cut === 1 ? '' : 's'} of this diff — full output kept, Ctrl+O to browse{/}`;
+    if (r.kind === 'sep') return `{${theme.dim}-fg}${' '.repeat(numW)} ⋮ ${escapeBlessedTags(r.text.slice(0, 100))}{/}`;
+    const num = String(r.n).padStart(numW);
+    const sigil = r.kind === 'add' ? '+' : r.kind === 'del' ? '-' : ' ';
+    const raw = `${num} ${sigil}${r.text}`;
+    if (r.kind === 'ctx') return `{${theme.dim}-fg}${num}{/} {${theme.diffCtx}-fg} ${escapeBlessedTags(r.text)}{/}`;
+    const fg = r.kind === 'add' ? theme.diffAddFg : theme.diffDelFg;
+    const bg = r.kind === 'add' ? theme.diffAddBg : theme.diffDelBg;
+    const pad = ' '.repeat(Math.max(0, bandW - raw.length));
+    return `{${fg}-fg}{${bg}-bg}${escapeBlessedTags(raw)}${pad}{/${bg}-bg}{/}`;
+  });
+  const tail = notes.map((n) => `{${theme.dim}-fg}${escapeBlessedTags(n)}{/}`);
+  return [head, ...body, ...tail].join('\n');
+}
+
+/**
+ * Wrap a line that carries blessed tags, counting only what is PAINTED.
+ *
+ * `wrapPre` counts tag characters as cells and can cut a tag in half; on a diff band that drops the
+ * colour for the rest of the line and leaks `{#173d2d-bg}` as text. Here tags cost nothing, `{open}` /
+ * `{close}` cost one cell, and a cut closes the open tags and reopens them after the `↳`.
+ */
+/** A diff line wraps under its CODE column — past `  292 + ` — not back at the left edge. */
+export function wrapDiffLine(line: string, width: number): string[] {
+  const gutter = /^(\s*\d+ [+\- ])/.exec(stripBlessedTags(line));
+  return wrapTagged(line, width, gutter ? ' '.repeat(gutter[1].length) : '↳ ');
+}
+
+export function wrapTagged(line: string, width: number, indent = '↳ '): string[] {
+  const w = Math.max(8, Math.floor(width) || 8);
+  const tokens = line.match(/\{(?:open|close)\}|\{\/?[^{}\s]*\}|[^{]+|\{/g) ?? [];
+  const out: string[] = [];
+  let cur = '';
+  let used = 0;
+  let open: string[] = [];
+  const limit = (): number => (out.length ? w - indent.length : w);
+  for (const tok of tokens) {
+    const isEscape = tok === '{open}' || tok === '{close}';
+    const isTag = !isEscape && tok.length > 1 && tok.startsWith('{') && tok.endsWith('}');
+    if (isTag) {
+      cur += tok;
+      if (tok === '{/}') open = [];
+      else if (tok.startsWith('{/')) { const name = tok.slice(2); const at = open.lastIndexOf(`{${name}`); if (at >= 0) open.splice(at, 1); }
+      else open.push(tok);
+      continue;
+    }
+    for (const ch of isEscape ? [tok] : [...tok]) {
+      if (used + 1 > limit()) {
+        out.push(`${cur}{/}`);
+        // Tags reopen BEFORE the indent, so a band continues as a band under its own gutter.
+        cur = `${open.join('')}${indent}`;
+        used = 0;
+      }
+      cur += ch;
+      used++;
+    }
   }
-  if (line.startsWith('-') && !line.startsWith('---')) {
-    return `{${theme.diffDelFg}-fg}{${theme.diffDelBg}-bg} ${escaped} {/${theme.diffDelBg}-bg}{/}`;
-  }
-  if (line.startsWith(' ')) return `{${theme.diffCtx}-fg}${escaped}{/}`;
-  return escaped;
+  out.push(cur);
+  return out;
 }

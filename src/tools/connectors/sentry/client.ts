@@ -15,6 +15,7 @@
  * `in_app` frames preferred over library noise. The reduction is stated in the output, never silent.
  */
 
+import { toolCallTrace, type ToolTrace } from '../../runtime.js';
 import { readCredentials, type SentryCredentials } from './credentials.js';
 
 const TIMEOUT_MS = 20_000;
@@ -87,7 +88,21 @@ function credentials(): SentryCredentials {
   return c;
 }
 
-async function call(path: string): Promise<unknown> {
+/** Every HTTP request counts on the tool call's node; tracing never throws into the client. */
+function httpCounted<T>(run: () => Promise<T>): Promise<T> {
+  let t: ToolTrace | undefined;
+  try { t = toolCallTrace(); t.count('httpCalls'); } catch { /* ignore */ }
+  return run().catch((err) => {
+    try { t?.count('httpErrors'); } catch { /* ignore */ }
+    throw err;
+  });
+}
+
+function call(path: string): Promise<unknown> {
+  return httpCounted(() => callRaw(path));
+}
+
+async function callRaw(path: string): Promise<unknown> {
   const c = credentials();
   let res: Response;
   try {

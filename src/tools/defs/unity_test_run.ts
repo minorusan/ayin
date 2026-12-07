@@ -20,9 +20,13 @@
  */
 
 import type { Tool } from '../base.js';
+import { toolCallTrace, toolTrace, type ToolTrace } from '../runtime.js';
 import { projectRoot } from '../../qa/probes.js';
 import { buildAsmdefIndex, isUnityProject } from '../../testrun/asmdef.js';
 import { formatReport, runSelection, type Selection } from '../../testrun/index.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 export const tool: Tool = {
   name: 'unity_test_run',
@@ -44,6 +48,7 @@ export const tool: Tool = {
 
     const asked = String(params.assemblies ?? '')
       .split(/[;,]/).map((s) => s.trim()).filter(Boolean);
+    rec((t) => t.resource('assemblies', asked.length));
     if (!asked.length) return 'Error: assemblies required — name them, comma separated. unity_tests_which lists them.';
 
     const index = buildAsmdefIndex(repo);
@@ -55,6 +60,7 @@ export const tool: Tool = {
     // NAMED AND NOT FOUND IS AN ERROR, not a smaller run. Dropping one silently turns "the tests
     // pass" into a claim about assemblies nobody chose.
     if (unknown.length) {
+      rec((t) => { t.resource('refused', 1); t.set('reason', 'unknown assembly'); });
       const near = tests.map((a) => a.name).slice(0, 12).join(', ');
       return `Error: no test assembly named ${unknown.join(', ')}.\n`
         + `This project has ${tests.length}: ${near}${tests.length > 12 ? ', …' : ''}\n`
@@ -63,7 +69,25 @@ export const tool: Tool = {
 
     // `domains` is what `formatReport` prints as the header; for a named run the names ARE the scope.
     const selection: Selection = { domains: assemblies.map((a) => a.name), files: [], assemblies, guessed: false };
-    const result = await runSelection(repo, selection);
+    const phase = toolTrace('unity run', { attrs: { assemblies: assemblies.map((a) => a.name) } });
+    let result: Awaited<ReturnType<typeof runSelection>>;
+    try {
+      result = await runSelection(repo, selection);
+    } finally {
+      phase.release();
+    }
+    rec((t) => {
+      const sum = (k: 'passed' | 'failed' | 'skipped'): number => result.outcomes.reduce((n, o) => n + o[k], 0);
+      const passed = sum('passed'), failed = sum('failed'), skipped = sum('skipped');
+      t.set('mode', result.mode);
+      t.resource('tests', passed + failed + skipped);
+      t.resource('passed', passed);
+      t.resource('failed', failed);
+      t.resource('skipped', skipped);
+      t.resource('notRun', result.outcomes.filter((o) => o.notRun).length); // assemblies that never ran
+      t.addEval({ key: 'failed', value: 0, condition: 'more', label: 'failing tests' });
+      t.addEval({ key: 'notRun', value: 0, condition: 'more', label: 'assemblies not run' });
+    });
     return formatReport(result);
   },
 };

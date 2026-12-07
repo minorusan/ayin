@@ -1,7 +1,19 @@
 import type { Tool } from '../base.js';
-import { toolPrompts } from '../runtime.js';
+import { toolCallTrace, toolPrompts, type ToolTrace } from '../runtime.js';
 import { configureJira } from '../connectors/jira/auth.js';
 import { jiraStatus } from '../connectors/jira/loop.js';
+
+/** Tracing never throws into the tool. The reason is a fixed phrase: a result may name an account, never a secret. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
+const outcome = (result: string): string => {
+  rec((t) => {
+    const ok = result.includes('✓');
+    t.resource('ok', ok ? 1 : 0);
+    if (!ok) t.set('reason', /FAILED/.test(result) ? 'verification failed' : /no token|not configured/i.test(result) ? 'no token or not configured' : 'refused');
+    t.addEval({ key: 'ok', value: 0, condition: 'equal', label: 'auth not ok' });
+  });
+  return result;
+};
 
 /**
  * Fills ayin's Jira credential file from whatever the operator pasted.
@@ -36,7 +48,7 @@ export const tool: Tool = {
   },
   async execute(params) {
     const text = (params.text ?? '').trim();
-    if (!text) return jiraStatus();
-    return configureJira(text, (id, vars) => toolPrompts('jira').get(id, vars));
+    if (!text) return outcome(await jiraStatus());
+    return outcome(await configureJira(text, (id, vars) => toolPrompts('jira').get(id, vars)));
   },
 };

@@ -14,6 +14,7 @@
  * NO SITE, NO PROJECT KEY, NO DEFAULT HOST APPEARS IN THIS FILE.
  */
 
+import { toolCallTrace, type ToolTrace } from '../../runtime.js';
 import { CREDENTIALS_FILE, apiTarget, credentialSummary, daysUntilExpiry, readCredentials, type JiraCredentials } from './credentials.js';
 
 const TIMEOUT_MS = 20_000;
@@ -70,7 +71,21 @@ function credentials(): JiraCredentials {
   return c;
 }
 
-async function call(path: string, init?: { method?: string; body?: unknown }): Promise<unknown> {
+/** Every HTTP request counts on the tool call's node; tracing never throws into the client. */
+function httpCounted<T>(run: () => Promise<T>): Promise<T> {
+  let t: ToolTrace | undefined;
+  try { t = toolCallTrace(); t.count('httpCalls'); } catch { /* ignore */ }
+  return run().catch((err) => {
+    try { t?.count('httpErrors'); } catch { /* ignore */ }
+    throw err;
+  });
+}
+
+function call(path: string, init?: { method?: string; body?: unknown }): Promise<unknown> {
+  return httpCounted(() => callRaw(path, init));
+}
+
+async function callRaw(path: string, init?: { method?: string; body?: unknown }): Promise<unknown> {
   const target = apiTarget(credentials());
   let res: Response;
   try {

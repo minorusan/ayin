@@ -1,6 +1,7 @@
 import { isAbsolute, resolve } from 'node:path';
 import { existsSync, statSync } from 'node:fs';
 import type { Tool } from '../base.js';
+import { toolCallTrace } from '../runtime.js';
 import { isImagePath, preprocessImage, addPendingImage } from '../../image.js';
 
 /**
@@ -32,18 +33,22 @@ export const tool: Tool = {
     { name: 'path', type: 'string', description: 'Path to an image file to look at', required: true },
   ],
   async execute(params) {
+    const c = toolCallTrace();
+    c.addEval({ key: 'refused', value: 0, condition: 'more', label: 'image not attached' });
     const raw = (params.path ?? '').trim();
     if (!raw) return 'Error: path required';
     const abs = isAbsolute(raw) ? resolve(raw) : resolve(process.cwd(), raw);
-    if (!existsSync(abs)) return `Error: no such file: ${raw}. Render it first, then look at it.`;
+    if (!existsSync(abs)) { c.resource('refused', 1); c.set('reason', 'notFound'); return `Error: no such file: ${raw}. Render it first, then look at it.`; }
     if (!statSync(abs).isFile()) return `Error: not a file: ${raw}`;
     // A PDF or SVG named here is the commonest miss — say what to do about it rather than just refusing.
     if (!isImagePath(abs)) {
+      c.resource('refused', 1); c.set('reason', 'notImage');
       return `Error: ${raw} is not a raster image. Convert it first — a PDF page with `
         + `\`pdftoppm -png -r 100 -f 1 -l 1 ${raw} /tmp/page\`, an SVG with a renderer — then look at the PNG.`;
     }
     const bytes = statSync(abs).size;
-    if (bytes > MAX_BYTES) return `Error: ${raw} is ${(bytes / 1048576).toFixed(1)} MB, over the ${MAX_BYTES / 1048576} MB limit. Render it smaller.`;
+    c.resource('bytes', bytes);
+    if (bytes > MAX_BYTES) { c.resource('refused', 1); c.set('reason', 'tooBig'); return `Error: ${raw} is ${(bytes / 1048576).toFixed(1)} MB, over the ${MAX_BYTES / 1048576} MB limit. Render it smaller.`; }
     /**
      * ASK BEFORE ATTACHING, for the reason `read_file` documents: a model with no vision encoder does
      * not answer an image badly, it refuses the whole request — Ollama with HTTP 400 "Multimodal data
@@ -58,6 +63,7 @@ export const tool: Tool = {
       const provider = await llmProvider();
       const sees = provider.vision ? await provider.vision() : null;
       if (sees === false) {
+        c.resource('refused', 1); c.set('reason', 'noVision');
         const status = await provider.status();
         return `Error: the served model (${status.model ?? 'unknown'}) has no vision capability, so `
           + `${raw} cannot be shown to you — attaching it would fail the next call outright rather than `
@@ -71,6 +77,8 @@ export const tool: Tool = {
     try {
       const img = await preprocessImage(abs);
       addPendingImage(img.base64);
+      c.resource('outBytes', img.outBytes);
+      c.set('format', img.format);
       return `Attached ${raw} (${img.origDims} → ${img.outDims}, ${img.format}, ${(img.outBytes / 1024).toFixed(0)} KB). `
         + `It travels with your next message, so you see it as you answer — say what you expected, then `
         + `judge whether that is what it shows.`;

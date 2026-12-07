@@ -2,8 +2,8 @@
  * Flutter QA executor — four questions with machine answers, and no opinions at all.
  *
  * WHAT IT REPLACES. A Flutter project fell to `qa/base`, whose one contributed fact is
- * `readme-substance` — `hard`, so it fails the gate without the judge, and worded for the Arduino
- * scaffold ("too short to carry a parts list and a pin map"). On top of that the generic judge was
+ * `readme-substance` — `hard`, so it fails the gate without the judge, and worded for a different
+ * project type's scaffold. On top of that the generic judge was
  * handed code/docs criteria and no analyzer result at all, so the gate could not tell a Flutter turn
  * that COMPILES from one that does not, while reliably failing both. `factsOnly` in the config turns
  * criteria derivation and the judge off entirely.

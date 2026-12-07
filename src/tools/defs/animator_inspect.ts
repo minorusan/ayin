@@ -1,10 +1,14 @@
 import type { Tool } from '../base.js';
 import { existsSync, readdirSync, statSync } from 'node:fs';
+import { toolCallTrace, toolTrace, type ToolTrace } from '../runtime.js';
 import { join } from 'node:path';
 import { resolveAgainstCwd } from '../lib.js';
 import { buildAnimatorMap, isAnimatorController, isAnimatorOverride } from '../../animator/map.js';
 import { projectRootFor } from '../../prefab/edit.js';
 import { resolveProject } from '../explore/index.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 export const tool: Tool = {
     name: 'animator_inspect',
@@ -49,7 +53,23 @@ export const tool: Tool = {
           + `.prefab, .unity, .asset and the other serialized assets.`;
       }
       const root = projectRootFor(abs) || resolveProject(abs).root;
-      const map = await buildAnimatorMap(abs, { root }) as { layers?: unknown[]; parameters?: unknown[] };
+      const phase = toolTrace('parse');
+      let map: { layers?: unknown[]; parameters?: unknown[]; findings?: unknown[] };
+      try {
+        map = await buildAnimatorMap(abs, { root }) as typeof map;
+      } finally {
+        phase.release();
+      }
+      rec((t) => {
+        const layers = (map.layers ?? []) as { states?: unknown[] }[];
+        t.resource('layers', layers.length);
+        t.resource('states', layers.reduce((n, l) => n + (l.states?.length ?? 0), 0));
+        t.resource('parameters', map.parameters?.length ?? 0);
+        t.resource('findings', map.findings?.length ?? 0);
+        t.resource('bytes', statSync(abs, { throwIfNoEntry: false })?.size ?? 0);
+        t.resource('parseErrors', layers.length === 0 ? 1 : 0); // no layers: empty or unreadable
+        t.addEval({ key: 'parseErrors', value: 0, condition: 'more', label: 'no layers parsed' });
+      });
       /**
        * AN EMPTY ANSWER MUST SAY WHICH EMPTY IT IS.
        *

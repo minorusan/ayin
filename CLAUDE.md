@@ -61,12 +61,13 @@ AYIN_LLM_PROVIDER=ollama AYIN_OLLAMA_MODEL=qwen3-coder:30b node dist/index.js
 
 `/api/chat` accepts a `tools` array, so Ollama parses tool calls itself and ayin's prompt carries no
 tool catalogue. Env: `AYIN_OLLAMA_URL`, `AYIN_OLLAMA_MODEL`, `AYIN_OLLAMA_CTX` (16384),
-`AYIN_OLLAMA_THINK`.
+`AYIN_OLLAMA_THINK` (forces thinking on every call; by default ayin thinks only on the prompt, full-view and
+failed-edit rounds — see docs/ARCHITECTURE.md "Thinking is decided per call").
 
 **An endpoint serving the HTTP contract** — point `AYIN_LLM_URL` at it:
 
 ```
-POST /api/generate   { messages, temperature?, thinking?, images? }  ->  { content, reasoning? }
+POST /api/generate   { messages, temperature?, think?, images? }  ->  { content, thinking? }
 GET  /api/status     ->  { ok: true, model }
 ```
 

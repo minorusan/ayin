@@ -12,7 +12,7 @@ import { log, captureConsole } from './log.js';
 captureConsole();
 
 // Hand `tools/` its model and log delegates before anything can call a tool. Idempotent, and every
-// other entry point (`plan`, `explain`, the arduino executors, the registry) does the same — wiring
+// other entry point (`plan`, `explain`, the executors, the registry) does the same — wiring
 // that depends on another module's import order is the bug this replaced.
 import { ensureToolRuntime } from './tool-wiring.js';
 import { disentangle, entangledTo } from './entangle/index.js';
@@ -32,13 +32,15 @@ import { connect, disconnect, onConnectionChange, isConnected, currentRequestId 
 import { refreshActiveModel, activeModelId, activeContextTokens, lastUsage, lastMainUsage, onLlmUsage } from './llm/manager.js';
 import { initLlmProvider } from './llm/select.js';
 import { getSummaryText, getSummary, resetSummary } from './summary.js';
+import { lastTimingReport } from './timing.js';
 import { estimateSessionTokens } from './tokens.js';
 import { loadHistory, pushEntry, forgetEntry } from './history.js';
 import { forcePlanNextTurn, togglePlanSession } from './plan/index.js';
 import { toggleQaSession, forceQaNextTurn } from './qa/index.js';
 import { toggleSkepticSession, forceSkepticNextTurn } from './qa/skeptic.js';
 import { togglePresenterSession, forcePresenterNextTurn } from './presenter/index.js';
-import { runAgent, interruptAgent, enqueueAgentMessage, restoreConversation, recordSlashTurn } from './agent.js';
+import { isSubagent } from './subagents.js';
+import { runAgent, interruptAgent, enqueueAgentMessage, restoreConversation, recordSlashTurn, resumeInterruptedTurn } from './agent.js';
 import { setLeanTools, findToolBySlash, slashTools, loadTools } from './tools.js';
 import { startPromptServer, serverLanUrl, serverUrl } from './prompt-server.js';
 import { appendTurn as appendTicketTurn } from './sprint/chat.js';
@@ -71,7 +73,6 @@ let embedNextTurn = false;
 let promptsThisSession = 0;
 import { getGoal, setGoal, clearGoal, refreshGoal, recordRequest } from './goal.js';
 import { SECTIONS, entriesInSection, suggestNames } from './help.js';
-import { runArduinoDiagram, formatArduinoDiagramOutcome } from './tools/arduino-diagram.js';
 import { runExplain, formatExplainOutcome as formatExplainReportOutcome } from './explain/index.js';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -81,6 +82,8 @@ import {
   listSessions,
   loadSessionCheckpoint,
   resolveSessionId,
+  findInterruptedTurn,
+  loadTurnJournal,
   type CliSessionMeta,
   setSessionId,
   SESSION_NAMESPACE,
@@ -172,7 +175,10 @@ function showSummaryOverlay(): void {
 
   const text = getSummaryText();
   const tokens = getTokensDisplay();
-  summaryOverlay.setContent(`${text}\n\n{#555-fg}─────────────────────────────{/}\n{#7B8CDE-fg}${tokens}{/}`);
+  // The full timing table lives here; the transcript only carries its one-line summary.
+  const timing = lastTimingReport();
+  const timingBlock = timing ? `\n\n{#555-fg}─────────────────────────────{/}\n${escapeBlessedTags(timing)}` : '';
+  summaryOverlay.setContent(`${text}\n\n{#555-fg}─────────────────────────────{/}\n{#7B8CDE-fg}${tokens}{/}${timingBlock}`);
   screen.render();
 }
 
@@ -1079,6 +1085,33 @@ async function handleInput(text: string): Promise<void> {
         }
         return;
       }
+      case '/trace': {
+        // THIS session's trace, re-rendered now and opened — so the page is never a stale export and
+        // nobody hunts through ~/.ayin-cli/traces. `/trace <n>` opens the n-th newest session instead.
+        const arg = text.slice('/trace'.length).trim();
+        try {
+          const { currentTraceFile, listTraceFiles, settleLocalTrace } = await import('./trace.js');
+          const { writeTraceHtml } = await import('./trace-cli.js');
+          const { openExternal } = await import('./open-external.js');
+          let file = currentTraceFile();
+          if (arg) {
+            const n = Number(arg);
+            file = Number.isInteger(n) && n >= 1 ? listTraceFiles()[n - 1] ?? '' : '';
+            if (!file) { addMessage('system', `/trace: no session ${arg}. \`ayin trace --list\` lists them; 1 is the newest.`); return; }
+          } else if (!file) {
+            addMessage('system', '/trace: this session is not writing a trace (AYIN_TRACE_LOCAL=off).');
+            return;
+          } else {
+            await settleLocalTrace();
+          }
+          const page = writeTraceHtml(file);
+          const opened = openExternal(page);
+          addMessage('system', `trace → ${page}${opened ? '' : '\n(could not open a browser — the path above is the page)'}`);
+        } catch (err) {
+          addMessage('system', `/trace failed — ${err instanceof Error ? err.message : String(err)}`);
+        }
+        return;
+      }
       case '/naamah': {
         /**
          * TWO JOBS, AND THE FLAG COMES FIRST.
@@ -1285,12 +1318,21 @@ async function handleInput(text: string): Promise<void> {
           //  2. the CHAT transcript — repaint it, or the screen still shows the session you left
           //     while claiming to have resumed another one.
           const restored = restoreConversation(checkpoint.recent);
+          // A turn was RUNNING when that session stopped: put its window back whole — the tool calls
+          // and results, which the checkpoint above never held — and say so. Nothing is re-run here;
+          // the operator's next message continues it.
+          const cutTurn = loadTurnJournal(resolveSessionId(targetId) ?? targetId);
+          const cutMessages = cutTurn ? resumeInterruptedTurn(cutTurn) : 0;
           clearChat();
           addMessage('system', `── resumed ${(resolveSessionId(targetId) ?? targetId).slice(0, 8)} · ${restored} turns replayed below ──`);
           for (const turn of checkpoint.recent) {
             if (turn.role === 'user' || turn.role === 'assistant') addMessage(turn.role, turn.content);
           }
           addMessage('system', '── end of restored history · new turns continue this session ──');
+          if (cutTurn) {
+            addMessage('system', `A turn was cut off at round ${cutTurn.round + 1}: "${cutTurn.goal.replace(/\s+/g, ' ').slice(0, 120)}". `
+              + `Its ${cutMessages} messages of work are restored — say "continue" to carry on from there.`);
+          }
           // Say what was actually restored — "resumed" with an empty window is a lie you only
           // discover two turns later.
           const rid = (resolveSessionId(targetId) ?? targetId).slice(0, 8);
@@ -1470,21 +1512,6 @@ async function handleInput(text: string): Promise<void> {
         forcePresenterNextTurn();
         text = arg;
         break;
-      }
-      // `/arduino-explain` — early-returns if cwd is not an Arduino project (probes for .ino/.pde or
-      // platformio.ini/sketch.yaml). Otherwise: one wiring diagram per sketch (board rectangle + one
-      // rectangle per grounded component, wires as labeled arrows — arduino-diagram.ts, PUML+SVG),
-      // opened in VS Code if it's on PATH. The command name stayed the same; the artifact it produces
-      // changed from a hand-rolled HTML page to a validated, draggable-in-a-vector-editor diagram.
-      case '/arduino-explain': {
-        addMessage('system', 'Generating wiring diagram(s)...');
-        try {
-          const outcome = await runArduinoDiagram(process.cwd());
-          addMessage('system', formatArduinoDiagramOutcome(outcome));
-        } catch (err) {
-          addMessage('system', `/arduino-explain failed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        return;
       }
       // `/explain <feature>` — broader than explore: an explore pass + real git history/authorship +
       // any Jira tickets validated from commit messages, synthesized into one plain-prose story (no
@@ -1961,6 +1988,19 @@ async function runHeadless(): Promise<void> {
   }
 
   recordRequest(prompt); // same verbatim spec as the TUI path — the gates judge against it
+  // A HEADLESS RUN THAT WAS KILLED IS PICKED UP, NOT STARTED OVER. Same directory, same prompt, a dead
+  // writer, within the hour (`session-store.ts#findInterruptedTurn`): the window of that turn comes
+  // back and the loop continues from its last round. Top level only — a child's task text repeats
+  // across parents, and its parent decides whether to run it again.
+  if (!isSubagent()) {
+    const cut = findInterruptedTurn(process.cwd(), prompt);
+    if (cut) {
+      const n = resumeInterruptedTurn(cut);
+      process.stderr.write(`ayin: resuming the turn that was cut off at round ${cut.round + 1} (${n} messages restored)
+`);
+    }
+  }
+
   try {
     await runAgent(prompt);
   } catch (err) {

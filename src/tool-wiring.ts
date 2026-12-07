@@ -27,10 +27,17 @@ import { readVendorKey, readVendorModel } from './tools/credentials/compat.js';
 import { vendor } from './llm/vendors.js';
 import type { ChildProcess } from 'node:child_process';
 import { liveLlm } from './live-mirror.js';
+import { currentTrace, trace, type ECondition, type Trace } from './trace.js';
 
 export function ensureToolRuntime(): void {
   if (toolRuntimeReady()) return;
   initToolRuntime({
+    // The tool's view of `trace.ts`. `ToolEvalCondition` is ECondition's string values, so the
+    // conditions pass through as they are.
+    trace: {
+      open: (name, opts) => trace(name, opts as Parameters<typeof trace>[1]),
+      call: () => currentTrace() as Trace & { addEval(e: { key: string; value: number; condition: ECondition | string }): void },
+    },
     llm: {
       // Imported lazily, not at module scope: `llm/manager` imports the tool registry back (to declare
       // schemas to a native provider), and a top-level cycle leaves one side half-initialized

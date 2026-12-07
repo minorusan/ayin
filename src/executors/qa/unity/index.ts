@@ -3,9 +3,8 @@
  *
  * WHAT THIS REPLACES, AND WHY. Until now a Unity project fell to `qa/base`, whose only contributed fact
  * is `readme-substance` — marked `hard`, so it fails the gate without the judge. Measured on a real
- * Unity repo: a 56-byte root README produced "README.md is only 54 chars — too short to carry a parts
- * list and a pin map", which is Arduino wording (the check was written for the Arduino scaffold stub) and
- * a guaranteed failure on all three passes of every qualifying turn, whatever the work was. On top of
+ * Unity repo: a 56-byte root README produced a "README too short" failure worded for a different
+ * project type's scaffold stub, and a guaranteed failure on all three passes of every qualifying turn, whatever the work was. On top of
  * that the judge was handed generic code/docs criteria and no compile result at all — so the gate could
  * not tell a Unity turn that BUILDS from one that does not, while reliably failing both.
  *

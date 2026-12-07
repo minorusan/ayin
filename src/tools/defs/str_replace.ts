@@ -3,6 +3,7 @@ import { buildUnifiedDiff, diagnoseMiss, resolveAgainstCwd, suggestSimilarPaths 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { gateWrite } from '../../entangle/index.js';
 import { noteEdit, readBackAfter, requireRead } from '../readGuard.js';
+import { toolCallTrace } from '../runtime.js';
 
 export const tool: Tool = {
     name: 'str_replace',
@@ -19,14 +20,31 @@ export const tool: Tool = {
       { name: 'new_str', type: 'string', description: 'Replacement text', required: true },
     ],
     async execute(params) {
+      const trace = toolCallTrace();
+      trace.addEval({ key: 'noMatch', value: 0, condition: 'more', label: 'old_str not found' });
+      trace.addEval({ key: 'ambiguous', value: 0, condition: 'more', label: 'old_str not unique' });
+      trace.addEval({ key: 'refused', value: 0, condition: 'more', label: 'edit refused' });
       if (!params.path || params.old_str === undefined || params.new_str === undefined) {
+        trace.resource('refused', 1);
+        trace.set('reason', 'missingParams');
         return 'Error: path, old_str and new_str required';
       }
       const resolved = resolveAgainstCwd(params.path);
+      if (!existsSync(resolved)) {
+        trace.resource('refused', 1);
+        trace.set('reason', 'fileNotFound');
+      }
       if (!existsSync(resolved)) return `Error: file not found: ${params.path}.${suggestSimilarPaths(params.path)}`;
+      if (params.old_str === params.new_str) {
+        trace.resource('refused', 1);
+        trace.set('reason', 'identical');
+      }
       if (params.old_str === params.new_str) return 'Error: old_str and new_str are identical — nothing to change.';
       const before = readFileSync(resolved, 'utf-8');
       const count = before.split(params.old_str).length - 1;
+      trace.resource('occurrences', count);
+      trace.resource('noMatch', count === 0 ? 1 : 0);
+      trace.resource('ambiguous', count > 1 ? 1 : 0);
       if (count === 0) return `Error: old_str not found in ${params.path}.${diagnoseMiss(before, params.old_str)}`;
       if (count > 1) return `Error: old_str occurs ${count} times in ${params.path} — include more surrounding lines to make it unique.`;
       /**
@@ -40,17 +58,31 @@ export const tool: Tool = {
         atLine: matchLine,
         toLine: matchLine + params.old_str.split('\n').length - 1,
       });
-      if (guard) return guard;
+      if (guard) {
+        trace.resource('refused', 1);
+        trace.set('reason', 'readGuard');
+        return guard;
+      }
       const after = before.replace(params.old_str, params.new_str);
       // Same gate as write_file, on the resulting file rather than the fragment: a surgical edit that
       // adds an undesigned type is the same violation, and checking the fragment alone would miss it.
       const editStop = await gateWrite(resolved, after);
-      if (editStop) return editStop;
+      if (editStop) {
+        trace.resource('refused', 1);
+        trace.set('reason', 'entangleGate');
+        return editStop;
+      }
       writeFileSync(resolved, after, 'utf-8');
       // READ BACK AFTER. The diff below is computed from what we MEANT to write; without this line it
       // would report a successful edit even if the write was short, mangled or lost — the one thing a
       // diff built from in-memory strings can never notice.
       const back = readBackAfter(resolved, after);
+      trace.resource('replaced', 1);
+      trace.resource('linesChanged', Math.max(params.old_str.split('\n').length, params.new_str.split('\n').length));
+      if (!back.ok) {
+        trace.resource('readBackFailed', 1);
+        trace.addEval({ key: 'readBackFailed', value: 0, condition: 'more', label: 'write did not land' });
+      }
       if (!back.ok) return `Error: str_replace wrote ${params.path} but the ${back.note}`;
       const diff = buildUnifiedDiff(params.path, before, after);
       noteEdit(resolved, diff);

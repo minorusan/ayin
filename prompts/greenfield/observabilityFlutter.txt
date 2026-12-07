@@ -1,6 +1,3 @@
-Watched running on a device: `flutter run -d <device>`, where hot reload (r) applies an edit in place
-and the console carries `debugPrint`. `flutter devices` lists the targets.
+Watched running on a device: `flutter run -d <device>`, where hot reload (r) applies an edit in place. Every AppLogger line is in the console and in this launch's log file (Settings > Logs: searchable, shareable); navigation is tag `nav`, uncaught errors tag `crash`. `flutter devices` lists the targets.
 
-For each feature: which view shows it, what a person taps to get there, and what the widget test
-asserts. `flutter analyze` clean and `flutter test` green are the floor, never the proof — a route that
-compiles can still be unreachable from the UI.
+For each feature: which view shows it, what a person taps to get there, which AppLogger lines (with a feature tag) record it, and what the widget test asserts. `flutter analyze` clean and `flutter test` green are the floor, never the proof — a route that compiles can still be unreachable from the UI.

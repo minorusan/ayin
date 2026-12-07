@@ -134,9 +134,9 @@ const green: Theme = {
 
   diffFileFg: '#eafff3', diffFileBg: '#1f5c43',
   diffHunkFg: '#dcffe9', diffHunkBg: '#213029',
-  diffAddFg: '#eafff1', diffAddBg: '#173d2d',
-  diffDelFg: '#fff1f1', diffDelBg: '#4a1f24',
-  diffCtx: '#9ab7a6',
+  diffAddFg: '#ffffff', diffAddBg: '#005f00',   // xterm-256 22 / 52: still green and red at 256, 16 and 8 colours
+  diffDelFg: '#ffffff', diffDelBg: '#5f0000',
+  diffCtx: '#a8a8a8',                           // neutral: context must not share a hue with an added line
 
   mdH1: '#7BE9B4', mdH2: '#35C08A', mdH3: '#5CC8C2',   // mint / emerald / teal headings
   mdRule: '#31473c', mdCodeFrame: '#45524a', mdCode: '#c3d4c9', mdInlineCode: '#E0AF68', // amber inline code
@@ -156,9 +156,9 @@ const indigo: Theme = {
 
   diffFileFg: '#f4f7ff', diffFileBg: '#365b8c',
   diffHunkFg: '#dbe7ff', diffHunkBg: '#2a3342',
-  diffAddFg: '#eafff1', diffAddBg: '#173d2d',
-  diffDelFg: '#fff1f1', diffDelBg: '#4a1f24',
-  diffCtx: '#9aa7b7',
+  diffAddFg: '#ffffff', diffAddBg: '#005f00',
+  diffDelFg: '#ffffff', diffDelBg: '#5f0000',
+  diffCtx: '#a8a8a8',
 
   mdH1: '#E5C07B', mdH2: '#E5C07B', mdH3: '#C678DD',   // the original One-Dark-ish markdown palette
   mdRule: '#444', mdCodeFrame: '#555', mdCode: '#ABB2BF', mdInlineCode: '#61AFEF',

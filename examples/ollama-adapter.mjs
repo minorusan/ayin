@@ -6,7 +6,7 @@
  * ayin does NOT speak Ollama's native API. It speaks a small "endpoint-shaped" HTTP
  * contract (see docs/ARCHITECTURE.md → "LLM connection"):
  *
- *     POST /api/generate   { messages, temperature?, thinking?, images? } -> { content }
+ *     POST /api/generate   { messages, temperature?, think?, images? } -> { content, thinking? }
  *     GET  /api/status     -> { ok: true, model }
  *
  * This adapter implements that contract on top of Ollama's /api/chat, so you can
@@ -69,13 +69,13 @@ const server = createServer(async (req, res) => {
           model: MODEL,
           messages,
           stream: false,
-          think: Boolean(body.thinking),
+          think: body.think === true,
           options: { temperature: typeof body.temperature === 'number' ? body.temperature : 0.7, num_ctx: NUM_CTX },
         }),
       });
       if (!r.ok) return json(res, 502, { error: `ollama ${r.status}: ${await r.text()}` });
       const data = await r.json();
-      return json(res, 200, { content: data?.message?.content ?? '', reasoning: data?.message?.thinking ?? '' });
+      return json(res, 200, { content: data?.message?.content ?? '', thinking: data?.message?.thinking ?? '' });
     }
 
     json(res, 404, { error: 'not found' });

@@ -9,7 +9,7 @@
  *
  * What it pins:
  *   · a Unity project selects `qa/unity`, not `qa/base` — the whole point, since base hard-fails a Unity
- *     repo on a README rule written for Arduino ("a parts list and a pin map")
+ *     repo on a README rule written for another project type
  *   · `factsOnly` is declared, so the gate spends no LLM calls on criteria or a judge
  *   · with the editor OPEN, a DLL newer than the changed source is a PASS, and a stale one is NOT
  *     VERIFIED rather than a failure — mid-compile and failed-compile are indistinguishable from disk

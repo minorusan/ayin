@@ -1,8 +1,8 @@
 /**
  * editor — the one place that knows how to hand a file to a local editor.
  *
- * Extracted out of `tools/diagram.ts` (which had its own private copy) because `tools/arduino-explain.ts`
- * needs the identical behavior: try VS Code's CLI, its Insiders build, then VSCodium, in that order,
+ * Extracted out of `tools/diagram.ts` (which had its own private copy) so every caller shares the identical
+ * behavior: try VS Code's CLI, its Insiders build, then VSCodium, in that order,
  * and say honestly whether one was actually found and launched. A second inline copy would have been
  * the same bug this codebase's own docs warn about — a fact duplicated in two places drifts.
  *

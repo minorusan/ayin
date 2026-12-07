@@ -47,6 +47,14 @@ if (trimmed[trimmed.length - 1].content !== messages[messages.length - 1].conten
 const small = [msg('system', 300), msg('user', 300)];
 if (trimToContext(small).length !== 2) fail('a window under budget was trimmed');
 
+// A reserve for what rides OUTSIDE the messages (native tool schemas) shrinks the budget by its size:
+// a window that fits on its own must be cut once the schemas are counted.
+const snug = [msg('system', 3000), ...Array.from({ length: 20 }, (_, i) => msg(i % 2 ? 'assistant' : 'user', 1500)), msg('user', 600)];
+if (trimToContext(snug).length !== snug.length) fail('fixture: the snug window should fit with no reserve');
+const reserved = trimToContext(snug, 4000);
+if (reserved.length >= snug.length) fail('a schema reserve did not shrink the budget — native schemas would go uncounted');
+if (tokens(reserved) > budget - 4000) fail('the trim ignored the reserve when choosing how far to cut');
+
 // ── compression fires on the BUDGET, never on message age ────────────────────────────────
 //
 // The old rule compressed every tool result older than the four most recent, permanently, whatever the
@@ -396,14 +404,23 @@ console.log('             skeptic pass: fires once, skips when proven, expires o
  * The `double_text` exit ended six of six empty-patch runs, each with an intention as its last words.
  * Interactive keeps its text exit: there a reply IS the answer and someone reads it.
  */
-const agentSrc = readFileSync(new URL('../src/agent.ts', import.meta.url), 'utf8');
-const headlessBlock = agentSrc.slice(agentSrc.indexOf('if (HEADLESS) {'), agentSrc.indexOf("reason: 'double_text'"));
+const { readdirSync: rdAgent, existsSync } = await import('node:fs');
+const agentDirUrl = new URL('../src/agent/', import.meta.url);
+const agentSrc = [new URL('../src/agent.ts', import.meta.url), ...(existsSync(agentDirUrl) ? rdAgent(agentDirUrl) : []).filter((f) => f.endsWith('.ts')).sort().map((f) => new URL(f, agentDirUrl))]
+  .map((u) => readFileSync(u, 'utf8')).join('\n');
+// The headless branch is the `if (HEADLESS) {` NEAREST before the double_text exit — not the first in the file.
+const doubleTextAt = agentSrc.indexOf("reason: 'double_text'");
+const headlessBlock = agentSrc.slice(agentSrc.lastIndexOf('if (HEADLESS) {', doubleTextAt), doubleTextAt);
 if (/if \(consecutiveText < 2\)/.test(headlessBlock)) {
   fail('the headless text branch still exits after N prose replies — finish() must be the only way out');
 }
-if (!/headless/i.test(headlessBlock) || !/finish\(\)/.test(headlessBlock)) {
-  fail('the headless nudge must say the session is headless and name finish() as the exit');
+// The nudge is the one no-call note now (`agent/no-call.ts` + `prompts/ayin/noCallMade.txt`).
+const noCallSrc = readFileSync(new URL('../src/agent/no-call.ts', import.meta.url), 'utf8');
+const noCallPrompt = readFileSync(new URL('../prompts/ayin/noCallMade.txt', import.meta.url), 'utf8');
+if (!/answerNoCall\(/.test(headlessBlock) || !/HEADLESS \? 'This session is headless/.test(noCallSrc) || !/finish/.test(noCallPrompt)) {
+  fail('the headless nudge must say the session is headless and name finish as the exit');
 }
+if (/finish\(/.test(noCallPrompt)) fail('the note spells a call in a syntax no dialect parses — name the tool, never show a call shape');
 console.log('             exits: finish() is the only headless exit; prose always continues');
 
 console.log(`check-window: OK — trimmed to ${after}/${budget} tokens, ${headroom} of headroom, prefix intact`);
@@ -419,6 +436,62 @@ console.log(`             ledger: ${lines.length} lines rendered from 300 calls,
   if (out[out.length - 1] !== vol) fail('the volatile turn was evicted — the prompt can end up with no user query');
   if (!out.some((m) => m.role === 'user' && !m.content.startsWith('<tool_response>'))) fail('no user query left after trim');
   console.log(`             volatile turn kept through a ${out.length}-message trim`);
+}
+
+// ── a reply with no tool call is ANSWERED, and a second one replaces the first ───────────────────
+{
+  const { answerNoCall } = await import('../dist/agent/no-call.js');
+  const { conversationWindow: win } = await import('../dist/agent/state.js');
+  win.length = 0;
+  win.push({ role: 'user', content: 'the task' });
+  const turn = { noCallReplies: 0, mutations: 0 };
+  answerNoCall(turn, 'Let me check the parser next.');
+  if (win.length !== 3) fail(`a no-call reply was not kept with its note (${win.length} messages)`);
+  if (win[1].role !== 'assistant' || !win[1].content.includes('check the parser')) fail('the model does not see its own reply — the next prompt would be the one that just failed');
+  if (!/attempt 1\b/.test(win[2].content) || !/Nothing has been changed/.test(win[2].content)) fail('the note does not state the attempt and what the turn has changed');
+  const first = win[2].content;
+  turn.mutations = 2;
+  answerNoCall(turn, 'Now I will fix it.');
+  if (win.length !== 3) fail(`a second no-call reply stacked instead of replacing the first (${win.length} messages)`);
+  if (win[2].content === first || !/attempt 2\b/.test(win[2].content) || !/2 edit\(s\)/.test(win[2].content)) fail('the second note is the same text as the first — identical context, identical reply');
+  if (!win[1].content.includes('fix it')) fail('the replaced pair kept the old reply');
+  // Real work in between: the earlier attempt is history now and must not be removed.
+  win.push({ role: 'user', content: '<tool_response>\nok\n</tool_response>' });
+  answerNoCall(turn, 'Done, I think.');
+  if (win.length !== 6) fail('a no-call reply after real work removed something it did not own');
+  win.length = 0;
+}
+
+// ── the turn in flight is on disk every round, and only a kill leaves it there ───────────────────
+{
+  const ss = await import('../dist/session-store.js');
+  const before = ss.getSessionId();
+  const id = `gate-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  ss.setSessionId(id);
+  const cwd = `/gate/${id}`;
+  const window = [{ role: 'user', content: 'q' }, { role: 'assistant', content: '', toolCall: { name: 'read_file', params: { path: 'a' } } }];
+  ss.saveTurnJournal({ cwd, goal: 'the request', round: 4, startedAt: new Date().toISOString(), window });
+  const loaded = ss.loadTurnJournal(id);
+  if (!loaded || loaded.round !== 4 || loaded.window[1].toolCall?.name !== 'read_file') fail('a saved turn did not come back with its round and its recorded calls');
+  if (ss.findInterruptedTurn(cwd, 'the request')) fail('a turn whose writer is ALIVE was offered for resume — that is a turn in progress');
+  // The same journal from a writer that is gone.
+  const { writeFileSync, readdirSync: rd, rmSync: rm } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { homedir } = await import('node:os');
+  const dir = join(homedir(), '.ayin-cli', 'sessions');
+  const path = join(dir, `${id}.turn.json`);
+  const dead = { ...loaded, pid: 2 ** 22 + 12345 };
+  writeFileSync(path, JSON.stringify(dead));
+  if (!ss.findInterruptedTurn(cwd, 'the request')) fail('an interrupted turn for this directory and request was not found');
+  if (ss.findInterruptedTurn(cwd, 'another request')) fail('a turn for a DIFFERENT request was offered for resume');
+  if (ss.findInterruptedTurn('/elsewhere', 'the request')) fail('a turn from another directory was offered for resume');
+  writeFileSync(path, JSON.stringify({ ...dead, savedAt: new Date(Date.now() - 2 * ss.TURN_RESUME_MAX_AGE_MS).toISOString() }));
+  if (ss.findInterruptedTurn(cwd, 'the request')) fail('a stale turn was offered for resume');
+  writeFileSync(path, '{ half a file');
+  if (ss.findInterruptedTurn(cwd, 'the request') !== null) fail('a corrupt journal was not treated as nothing to resume');
+  ss.clearTurnJournal(id);
+  if (rd(dir).some((n) => n.startsWith(id))) { rm(path, { force: true }); fail('clearing the journal left a file behind'); }
+  if (before) ss.setSessionId(before);
 }
 
 // Exit explicitly: importing the agent drags in modules that hold the event loop open (the blessed

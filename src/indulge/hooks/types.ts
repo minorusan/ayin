@@ -2,7 +2,7 @@
  * indulge/hooks/types.ts — the two extension points that make a corpus project-TYPE aware.
  *
  * ayin is language-agnostic by construction, which is right for the loop and wrong for knowledge: a
- * Unity repo and an Arduino sketch have facts about them that no generic parser will ever derive, and
+ * Unity repo and a Flutter app have facts about them that no generic parser will ever derive, and
  * baking either into the core would make the core a liar about the other. So there are exactly two
  * hooks, and the split between them is a cost decision, not a taste one:
  *

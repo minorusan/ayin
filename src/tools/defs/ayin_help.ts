@@ -1,4 +1,5 @@
 import type { Tool } from '../base.js';
+import { toolCallTrace } from '../runtime.js';
 import { plainPage, topicPage } from '../../help-page.js';
 import { HELP } from '../../help.js';
 
@@ -62,7 +63,20 @@ export const tool: Tool = {
       return answerCapability(question, modelTools().map((t) => ({ name: t.name, description: t.description })));
     }
     const topic = String(params.topic ?? '').trim();
-    return topic ? topicPage(topic) : plainPage();
+    if (!topic) return plainPage();
+    const page = topicPage(topic);
+    if (!page.startsWith('No help topic')) return page;
+    /**
+     * A TOOL IS A TOPIC TOO. Measured: a model that saw `scaffold` in its catalogue asked for
+     * `topic=scaffold`, got "No help topic", and fell back to `flutter create` from memory — so a
+     * question about the right tool produced the wrong project. Same lazy import as above.
+     */
+    const { modelTools } = await import('../../tools.js');
+    const want = topic.toLowerCase().replace(/^\//, '');
+    const t = modelTools().find((x) => x.name.toLowerCase() === want);
+    if (!t) return page;
+    const params_ = (t.parameters ?? []).map((p) => `  ${p.name}${p.required ? '' : '?'} — ${p.description}`);
+    return [`${t.name} — a tool you can call directly.`, '', t.description, '', ...(params_.length ? ['Parameters:', ...params_] : [])].join('\n');
   },
 };
 
@@ -130,3 +144,21 @@ export function answerCapability(question: string, tools: Array<{ name: string; 
     + 'Call ayin_help with `topic` set to any of these names for its full page. Anything NOT in this '
     + 'list is not something ayin does — do not invent one.';
 }
+
+// Trace the outcome on the call's own node. `refused` / `error` are read off the reply's first word.
+const runTool = tool.execute.bind(tool);
+tool.execute = async (params, ctx) => {
+  const out = await runTool(params, ctx);
+  try {
+    const t = toolCallTrace();
+    t.set('mode', String(params.question ?? '').trim() ? 'question' : String(params.topic ?? '').trim() ? 'topic' : 'list');
+    t.resource('noMatch', /^No help topic|nothing matches|cannot do that/i.test(out) ? 1 : 0);
+    const refused = /^Refused/.test(out);
+    const errored = /^Error/.test(out);
+    t.resource('refused', refused ? 1 : 0);
+    t.resource('failed', errored ? 1 : 0);
+    t.resource('outChars', out.length);
+    if (refused) t.set('reason', out.slice(0, 120));
+  } catch { /* tracing never throws into the tool */ }
+  return out;
+};

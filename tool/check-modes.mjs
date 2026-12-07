@@ -19,9 +19,17 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+import * as AGENT_FS from 'node:fs';
+/** The agent loop's SOURCE — `src/agent.ts` plus every module of `src/agent/`, which it was split into. */
+function agentSources(root) {
+  const dir = join(root, 'src', 'agent');
+  const { readdirSync: rdAgent } = AGENT_FS;
+  return [join(root, 'src', 'agent.ts'), ...(AGENT_FS.existsSync(dir) ? rdAgent(dir) : []).filter((f) => f.endsWith('.ts')).sort().map((f) => join(dir, f))]
+    .map((p) => readFileSync(p, 'utf-8')).join('\n');
+}
 const HOME = mkdtempSync(join(tmpdir(), 'ayin-modes-'));
 process.env.HOME = HOME;
 process.env.USERPROFILE = HOME;
@@ -40,10 +48,10 @@ const writeConfig = (config) => {
   writeFileSync(CONFIG, JSON.stringify({ config }, null, 2));
 };
 
-const modes = await import(join(ROOT, 'dist/modes.js'));
-const prompts = await import(join(ROOT, 'dist/prompts.js'));
-const agent = await import(join(ROOT, 'dist/agent.js'));
-const tools = await import(join(ROOT, 'dist/tools.js'));
+const modes = await import(pathToFileURL(join(ROOT, 'dist/modes.js')).href);
+const prompts = await import(pathToFileURL(join(ROOT, 'dist/prompts.js')).href);
+const agent = await import(pathToFileURL(join(ROOT, 'dist/agent.js')).href);
+const tools = await import(pathToFileURL(join(ROOT, 'dist/tools.js')).href);
 await tools.loadTools();
 
 const system = () => agent.buildMessages(0, agent.getMaxRounds()).find((m) => m.role === 'system').content;
@@ -156,7 +164,7 @@ ok(/URGENT: Round 13\/15/.test(capped), 'an explicitly capped run still warns as
 // at 0% and the gateway queue was EMPTY while ayin had been "generating" for 10m38s. Nothing was
 // slow. Nothing was running.
 {
-  const T = await import(join(ROOT, 'dist/timing.js'));
+  const T = await import(pathToFileURL(join(ROOT, 'dist/timing.js')).href);
   T.resetTurnTimings();
 
   ok(T.longOperationMs() === 120000, 'the threshold is two minutes by default', String(T.longOperationMs()));
@@ -185,8 +193,12 @@ ok(/URGENT: Round 13\/15/.test(capped), 'an explicitly capped run still warns as
   await T.timed('llm', 'quick', async () => 1, (line) => announced.push(line));
   ok(announced.length === 0, 'a fast phase says nothing');
 
-  const tally = T.formatTurnTimings();
+  const report = T.formatTurnTimings();
+  const tally = report?.full;
   ok(tally && /where the session went/.test(tally), 'the tally names where the time went');
+  ok(report && !/\n/.test(report.brief) && /Ctrl\+S/.test(report.brief),
+    'the transcript gets ONE line that says where the rest is', report?.brief);
+  ok(T.lastTimingReport() === tally, 'and the full table is kept for the Ctrl+S overlay');
   ok(/llm ×2/.test(tally), 'grouped by phase — fourteen separate lines is the same data arranged so nobody reads it', tally);
   // THE ACCOUNTING LINE IS THE CONTRACT. Measured phases that do not add up to the wall clock mean the
   // instrumentation is incomplete, and an incomplete measurement that looks complete is how "where did
@@ -204,7 +216,7 @@ ok(/URGENT: Round 13\/15/.test(capped), 'an explicitly capped run still warns as
 // nobody had pasted. The evidence exists; it is scattered across files with unguessable names in a
 // home directory nothing else can reach.
 {
-  const DB = await import(join(ROOT, 'dist/debug-bundle.js'));
+  const DB = await import(pathToFileURL(join(ROOT, 'dist/debug-bundle.js')).href);
   const dest = mkdtempSync(join(tmpdir(), 'ayin-dbg-'));
   mkdirSync(join(HOME, '.ayin-cli'), { recursive: true });
   writeFileSync(join(HOME, '.ayin-cli', 'prompts.json'), JSON.stringify({ config: {
@@ -300,7 +312,7 @@ ok(/URGENT: Round 13\/15/.test(capped), 'an explicitly capped run still warns as
 // from a result: "here is my plan" and "here is my answer" are identical to a check that only asks
 // whether a tool was called.
 {
-  const D = await import(join(ROOT, 'dist/deferral.js'));
+  const D = await import(pathToFileURL(join(ROOT, 'dist/deferral.js')).href);
   const defers = (t, work = false) => D.looksLikeDeferral(t, work);
 
   ok(defers('The fix is to locate the method that adds the time bonus and change it there.'),
@@ -322,12 +334,12 @@ ok(/URGENT: Round 13\/15/.test(capped), 'an explicitly capped run still warns as
   ok(!defers('Yes.'), 'a short reply is too short to be a diagnosis either way');
 
   // Bounded: a guard that can loop is worse than the behaviour it corrects.
-  const agentSrc = readFileSync(join(ROOT, 'src/agent.ts'), 'utf-8');
+  const agentSrc = agentSources(ROOT);
   ok(/deferralNudges < 1 && looksLikeDeferral/.test(agentSrc),
     'ONE nudge, then the answer is accepted regardless — genuine uncertainty must be able to say so');
   ok(/toolsRunThisTurn\+\+/.test(agentSrc), 'and "did this turn do anything" is counted, not guessed');
 
-  ok(/say exactly that and say what blocked you/.test(D.DEFERRAL_NUDGE),
+  ok(/say exactly that and say what blocked you/.test(readFileSync(join(ROOT, 'prompts/ayin/deferralNudge.txt'), 'utf-8')),
     'the nudge leaves a legal way out — a model with no way to say "I could not" will invent work instead');
 }
 
@@ -355,7 +367,7 @@ ok(/URGENT: Round 13\/15/.test(capped), 'an explicitly capped run still warns as
   const mgr = readFileSync(join(ROOT, 'src/llm/manager.ts'), 'utf-8');
   ok(/recordRaw\(0, `tool call with no tools declared/.test(mgr),
     'a tool call emitted with no tools declared keeps its raw text — the exact case being chased');
-  const agent = readFileSync(join(ROOT, 'src/agent.ts'), 'utf-8');
+  const agent = agentSources(ROOT);
   ok(/recordRaw\(round, 'no tool call and no final marker'/.test(agent),
     'so does a reply the harness could not classify');
   ok(/recordRaw\(round, 'deferral/.test(agent), 'and a deferral');

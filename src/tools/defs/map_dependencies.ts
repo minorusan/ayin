@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { Tool } from '../base.js';
-import { toolLog, toolOpenInEditor, toolReport, toolWorkDir } from '../runtime.js';
+import { toolCallTrace, toolLog, toolOpenInEditor, toolReport, toolTrace, toolWorkDir } from '../runtime.js';
 import { buildDepMap, DEFAULT_DEPTH } from '../../depmap/index.js';
 import { writeDesign } from '../../depmap/design.js';
 import { buildDesign, naamahAvailable } from '../../naama/index.js';
@@ -28,17 +28,34 @@ export const tool: Tool = {
     { name: 'render', type: 'string', description: 'Set to 0 to write the design files without building the page.', required: false },
   ],
   async execute(params) {
+    const c = toolCallTrace();
+    c.addEval({ key: 'capped', value: 0, condition: 'more', label: 'graph capped (subset)' });
+    c.addEval({ key: 'ambiguous', value: 0, condition: 'more', label: 'ambiguous types' });
+    c.addEval({ key: 'failed', value: 0, condition: 'more', label: 'dependency walk failed' });
     if (!params.files) return 'Error: files required — the path(s) to start from';
     const seeds = splitPaths(params.files);
     if (!seeds.length) return 'Error: files required — the path(s) to start from';
 
     const askedDepth = parseInt(params.depth ?? '', 10);
     let result;
+    const walk = toolTrace('depmap');
     try {
       result = await buildDepMap(seeds, { depth: Number.isFinite(askedDepth) ? askedDepth : undefined });
+      walk.release({ types: result.doc.types.length, edges: result.doc.edges.length });
     } catch (e) {
+      walk.fail(e instanceof Error ? e.message : String(e));
+      walk.release({}, 'error');
+      c.resource('failed', 1);
       return `Error: ${e instanceof Error ? e.message : String(e)}`;
     }
+    c.set('language', result.language);
+    c.resource('types', result.doc.types.length);
+    c.resource('edges', result.doc.edges.length);
+    c.resource('domains', result.doc.domains.length);
+    c.resource('depth', result.depth);
+    c.resource('capped', result.capped ? 1 : 0);
+    c.resource('ambiguous', result.ambiguous.length);
+    c.resource('boundary', result.boundary.length);
     toolReport(`map_dependencies · ${result.language} · ${result.doc.types.length} type(s) across ${result.doc.domains.length} assembly(ies)`);
 
     /**
@@ -57,10 +74,12 @@ export const tool: Tool = {
     let page = '';
     let built = '';
     if (params.render !== '0' && naamahAvailable()) {
-      built = await buildDesign(dir);
+      const render = toolTrace('render');
+      try { built = await buildDesign(dir); } finally { render.release(); }
       const candidate = join(dir, `${basename(dir)}.html`);
       if (!/^Cannot build|^naamah failed/.test(built) && existsSync(candidate)) page = candidate;
     }
+    c.resource('rendered', page ? 1 : 0);
     const opened = page ? await toolOpenInEditor(page) : false;
     toolLog().info('depmap_built', {
       language: result.language, types: String(result.doc.types.length),

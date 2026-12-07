@@ -55,6 +55,8 @@ export function slugFor(name: string): string {
   // Same collision as `--debug`: a page called `full.md` would be indistinguishable from a subcommand
   // page, and this one is specifically about the FLAG applied to a normal launch.
   if (bare === '--full') return 'full-flag';
+  // `--trace` sends this launch to a backend; `ayin trace` exports a session already on disk.
+  if (bare === '--trace') return 'trace-flag';
   const slug = bare.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
   return slug || 'ayin';
 }

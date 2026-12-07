@@ -11,7 +11,7 @@
  * WHY IT INFERS THE PROJECT'S CONVENTION INSTEAD OF IMPOSING AYIN'S. `lib/views` + `lib/widgets` is
  * what ayin's scaffold writes; `lib/screens`, `lib/pages` and `lib/components` are equally ordinary
  * Flutter. A gate that demanded ayin's spelling would hard-fail every turn on somebody else's app —
- * which is exactly what `qa/base` did to Unity repos with a README rule written for Arduino. So the
+ * which is exactly what `qa/base` did to Unity repos with a README rule written for another project type. So the
  * directories are DISCOVERED, and where a project has no such split the separation checks report
  * themselves as unchecked rather than inventing a violation.
  *

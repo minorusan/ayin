@@ -24,7 +24,8 @@
  * and is preserved verbatim.
  */
 
-import { llmBaseUrl, llmChat as transportChat, type NativeToolCall } from '../../connection.js';
+import { toOllamaMessage, toOpenAiMessage, toOpenAiTools } from '../tool-history.js';
+import { llmBaseUrl, llmChat as transportChat, llmChatRequired, type NativeToolCall } from '../../connection.js';
 import { log } from '../../log.js';
 import type {
   AcquireOptions, AcquireResult, AuthorityInfo, LlmEvent, LlmProvider, LlmTelemetry, ModelCatalog,
@@ -32,7 +33,7 @@ import type {
   GenerateOptions, GenerateResult, LlmMessage, TokenUsage,
 } from '../provider.js';
 import { httpGenerate, httpStatus } from './direct.js';
-import { providerConfig } from './runtime.js';
+import { providerConfig, providerLog } from './runtime.js';
 
 /** The one door: POST {endpoint}/resource/<name> {op, params}. Never throws; null on any failure. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -324,18 +325,50 @@ function nativeToolsEnabled(): boolean {
  */
 async function resourceGenerate(messages: LlmMessage[], opts?: GenerateOptions): Promise<GenerateResult> {
   if (!opts?.tools?.length) return httpGenerate(messages, opts);
+  /**
+   * A ROUND THAT MUST BE A CALL goes to the route that can enforce it. Anything that route cannot do
+   * — it is absent, an image is waiting, the server could not form a call and said so — falls through
+   * to the ordinary generation below, which may answer in prose; the loop still knows what to do
+   * with that. Forcing is an upgrade, never a new way for a turn to die.
+   */
+  // The forced-call route (`/v1/chat/completions`) cannot think. A round the caller chose to think on
+  // keeps its thinking and generates the ordinary way; the loop still handles a reply with no call.
+  if (opts.toolChoice === 'required' && !opts.thinking) {
+    try {
+      const forced = await llmChatRequired(messages.map(toOpenAiMessage), {
+        tools: toOpenAiTools(opts.tools),
+        ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+      });
+      if (forced && forced.toolCalls.length) {
+        const renderedForced = renderNativeCalls(forced.toolCalls);
+        const body = forced.content ? `${forced.content}\n${renderedForced}` : renderedForced;
+        return forced.usage ? { content: body, usage: forced.usage } : { content: body };
+      }
+      if (forced) providerLog().warn('required_tool_call_missing', { chars: String(forced.content.length) });
+    } catch (err) {
+      // The operator cancelled. That is not a failure to route around — it must stop here.
+      if (err instanceof Error && (err.name === 'AbortError' || /abort/i.test(err.message))) throw err;
+      providerLog().warn('required_tool_call_failed', { error: (err instanceof Error ? err.message : String(err)).slice(0, 300) });
+    }
+  }
   let calls: NativeToolCall[] = [];
   let usage: TokenUsage | undefined;
-  const content = await transportChat(messages, {
+  let reasoning = '';
+  let thinkRefused = '';
+  // The gateway forwards messages to the runtime as they are, so they go out in the runtime's shape.
+  const wire = messages.map(toOllamaMessage) as Array<{ role: string; content: string }>;
+  const content = await transportChat(wire, {
     ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
     ...(opts.thinking !== undefined ? { thinking: opts.thinking } : {}),
     tools: opts.tools,
     onToolCalls: (c) => { calls = c; },
     onUsage: (u) => { usage = u; },
+    onThinking: (t) => { reasoning = t; },
+    onThinkRefused: (m) => { thinkRefused = m; },
   });
   const rendered = renderNativeCalls(calls);
   const text = rendered ? (content ? `${content}\n${rendered}` : rendered) : content;
-  return usage ? { content: text, usage } : { content: text };
+  return { content: text, ...(usage ? { usage } : {}), ...(reasoning ? { reasoning } : {}), ...(thinkRefused ? { thinkRefused } : {}) };
 }
 
 /** `{name, arguments}` → the XML text every dialect parser already reads. */

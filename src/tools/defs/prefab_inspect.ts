@@ -1,10 +1,21 @@
 import type { Tool } from '../base.js';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { toolCallTrace, toolTrace, type ToolTrace } from '../runtime.js';
 import { resolveAgainstCwd } from '../lib.js';
 import { buildPrefabMap, isInspectable } from '../../prefab/map.js';
 import { renderPrefabTree, renderPrefabAt } from '../../prefab/render.js';
 import { projectRootFor } from '../../prefab/edit.js';
+import type { ObjectMap } from '../../prefab/map.js';
 import { resolveProject } from '../explore/index.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
+
+const countNodes = (os: ObjectMap[]): { nodes: number; components: number } =>
+  os.reduce((a, o) => {
+    const c = countNodes(o.children);
+    return { nodes: a.nodes + 1 + c.nodes, components: a.components + o.components.length + c.components };
+  }, { nodes: 0, components: 0 });
 
 export const tool: Tool = {
     name: 'prefab_inspect',
@@ -60,7 +71,22 @@ export const tool: Tool = {
       // missing. Unity's own markers first, then explore's walk-up as the fallback.
       const root = projectRootFor(abs) || resolveProject(abs).root;
       const depth = params.depth === undefined ? 3 : Math.max(0, Math.min(8, Number(params.depth) || 0));
-      const map = await buildPrefabMap(abs, { root, depth });
+      const phase = toolTrace('parse', { attrs: { depth } });
+      let map: Awaited<ReturnType<typeof buildPrefabMap>>;
+      try {
+        map = await buildPrefabMap(abs, { root, depth });
+      } finally {
+        phase.release();
+      }
+      rec((t) => {
+        const n = countNodes(map.roots);
+        t.resource('nodes', n.nodes);
+        t.resource('components', n.components + map.loose.length);
+        t.resource('bytes', statSync(abs, { throwIfNoEntry: false })?.size ?? 0);
+        t.resource('documents', map.documents);
+        t.resource('unresolved', map.unresolved.length); // guids no file in the project answers to
+        t.addEval({ key: 'unresolved', value: 0, condition: 'more', label: 'unresolved guids' });
+      });
 
       // `at` ANSWERS A QUESTION; the default answers "what is in here". It wins over `format` because
       // asking for one node and being handed the file is the behaviour this parameter exists to remove.

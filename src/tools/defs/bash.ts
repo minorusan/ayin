@@ -1,8 +1,50 @@
 import type { Tool } from '../base.js';
 import { execAsync, resolveAgainstCwd, suggestSimilarPaths } from '../lib.js';
 import { existsSync } from 'node:fs';
+import { toolCallTrace, toolTrace } from '../runtime.js';
+import { newBranchCreations, setNewBranchUpstream } from '../git/branch.js';
+
+// Facts the shell wrapper already put in its output text; recorded on the call node.
+async function traced(command: string, run: () => Promise<string>): Promise<string> {
+  const call = toolCallTrace();
+  call.set('commandHead', command.replace(/\s+/g, ' ').slice(0, 80));
+  call.addEval({ key: 'exitCode', value: 0, condition: 'more', label: 'command failed' });
+  call.addEval({ key: 'timedOut', value: 0, condition: 'more', label: 'timed out and killed' });
+  const phase = toolTrace('spawn');
+  let out = '';
+  try {
+    out = await run();
+  } catch (e) {
+    call.resource('killed', 1);
+    phase.release({}, 'error');
+    throw e;
+  }
+  const exit = /\(exit code (-?\d+)\)\s*$|^Command exited with code (-?\d+)/m.exec(out);
+  const timedOut = out.includes('(TIMED OUT after') ? 1 : 0;
+  const exitCode = exit ? Number(exit[1] ?? exit[2]) : 0;
+  call.resource('exitCode', exitCode);
+  call.resource('timedOut', timedOut);
+  call.resource('killed', timedOut);
+  call.resource('backgrounded', out.includes('still holds this command') ? 1 : 0);
+  call.resource('outputBytes', Buffer.byteLength(out));
+  call.resource('truncated', out.includes('(output truncated at') ? 1 : 0);
+  phase.release({ exitCode, timedOut });
+  return out;
+}
 
 const CWD = process.cwd();
+
+/**
+ * A command that created a new branch gets that branch's upstream set to `<remote>/<name>` — never the
+ * base it was cut from — and the result says so. See `tools/git/branch.ts`.
+ */
+function withUpstream(command: string, cwd: string, out: string): string {
+  const created = newBranchCreations(command);
+  if (!created || /\(exit code -?\d+\)\s*$|^Command exited with code /m.test(out)) return out;
+  const notes = created.map((c) => setNewBranchUpstream(cwd, c));
+  toolCallTrace().set('upstream', notes.join(' | ').slice(0, 300));
+  return `${out}\n${notes.join('\n')}`;
+}
 
 export const tool: Tool = {
     name: 'bash',
@@ -35,9 +77,15 @@ export const tool: Tool = {
       const dir = String(params.cwd ?? '').trim();
       if (dir) {
         const resolved = resolveAgainstCwd(dir);
-        if (!existsSync(resolved)) return `Error: cwd not found: ${dir}.${suggestSimilarPaths(dir)}`;
-        return execAsync(params.command, { cwd: resolved, timeoutMs, signal: ctx?.signal });
+        if (!existsSync(resolved)) {
+          const t = toolCallTrace();
+          t.resource('refused', 1);
+          t.set('reason', 'cwdNotFound');
+          t.addEval({ key: 'refused', value: 0, condition: 'more', label: 'cwd not found' });
+          return `Error: cwd not found: ${dir}.${suggestSimilarPaths(dir)}`;
+        }
+        return withUpstream(params.command, resolved, await traced(params.command, () => execAsync(params.command, { cwd: resolved, timeoutMs, signal: ctx?.signal })));
       }
-      return execAsync(params.command, { cwd: CWD, timeoutMs, signal: ctx?.signal });
+      return withUpstream(params.command, CWD, await traced(params.command, () => execAsync(params.command, { cwd: CWD, timeoutMs, signal: ctx?.signal })));
     },
   };

@@ -25,8 +25,8 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { log } from '../../log.js';
 import { projectRoot } from '../../qa/probes.js';
 
@@ -99,6 +99,23 @@ export function isEmptyProjectDir(root: string): boolean {
   }
 }
 
+/**
+ * Are these the same directory? NEVER a string compare: on Windows git reports
+ * `C:/Users/<name>/proj` while the caller may hold `C:\Users\<SHORT~1>\proj` (the 8.3 form `os.tmpdir()`
+ * returns) — same folder, different string. Compared raw, every Windows scaffold read as "not our
+ * repository" and was silently never committed. `realpathSync.native` expands short names and links;
+ * case is folded where the filesystem folds it.
+ */
+export function samePath(a: string, b: string): boolean {
+  const canon = (p: string): string => {
+    let r = resolve(p);
+    try { r = realpathSync.native(r); } catch { /* not on disk: compare the resolved form */ }
+    r = r.replace(/[\\/]+$/, '');
+    return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r;
+  };
+  return canon(a) === canon(b);
+}
+
 /** Run git in `dir`, returning trimmed stdout, or null when it failed for any reason. */
 function git(dir: string, args: string[]): string | null {
   try {
@@ -112,7 +129,7 @@ function git(dir: string, args: string[]): string | null {
 
 /** Does this directory have a repository of its OWN (not an enclosing one), and does it have history? */
 export function repoState(dir: string): { repo: boolean; own: boolean; commits: number; head: string } {
-  const own = existsSync(join(dir, '.git')) && projectRoot(dir) === dir;
+  const own = existsSync(join(dir, '.git')) && samePath(projectRoot(dir), dir);
   if (!own) return { repo: existsSync(join(dir, '.git')), own: false, commits: 0, head: '' };
   const count = git(dir, ['rev-list', '--count', 'HEAD']);
   const head = git(dir, ['rev-parse', '--short', 'HEAD']) ?? '';
@@ -130,7 +147,7 @@ export function ensureGitRepo(root: string, dryRun = false): string[] {
   const dotGit = join(root, '.git');
   if (existsSync(dotGit)) return [];
   const enclosing = projectRoot(root);
-  if (enclosing !== root) {
+  if (!samePath(enclosing, root)) {
     log('INFO', 'scaffold_git_init_skipped', { root, enclosing });
     return [];
   }
@@ -192,4 +209,25 @@ export function commitScaffold(root: string, what: string, dryRun = false): stri
   const files = staged.split('\n').filter(Boolean).length;
   log('INFO', 'scaffold_commit', { root, head, files: String(files) });
   return [];
+}
+
+/**
+ * The toolchain's output, committed on top of the scaffold — Flutter's `pubspec.lock` and generated
+ * routes. Without it the agent's first `git status` / diff is that noise, and "what did the work
+ * change" has no clean baseline. Only ever directly after our own scaffold commit (one commit, ours),
+ * so it can never sweep an operator's uncommitted work into a commit they did not ask for.
+ */
+export function commitToolchainOutput(root: string, what: string): string | null {
+  const state = repoState(root);
+  if (!state.own || state.commits !== 1) return null;
+  if (git(root, ['add', '-A']) === null) return null;
+  if (!git(root, ['diff', '--cached', '--name-only'])) return null;
+  const identity = git(root, ['config', 'user.email']) ? [] : ['-c', 'user.name=ayin', '-c', 'user.email=ayin@localhost'];
+  if (git(root, [...identity, 'commit', '-q', '-m', `chore: ${what}`]) === null) {
+    log('WARN', 'scaffold_toolchain_commit_failed', { root });
+    return null;
+  }
+  const head = git(root, ['rev-parse', '--short', 'HEAD']);
+  log('INFO', 'scaffold_toolchain_commit', { root, head: head ?? '' });
+  return head;
 }

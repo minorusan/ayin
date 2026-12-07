@@ -1,7 +1,19 @@
 import type { Tool } from '../base.js';
-import { toolPrompts } from '../runtime.js';
+import { toolCallTrace, toolPrompts, type ToolTrace } from '../runtime.js';
 import { configureSentry } from '../connectors/sentry/auth.js';
 import { sentryStatus } from '../connectors/sentry/loop.js';
+
+/** Tracing never throws into the tool. The reason is a fixed phrase: a result may name an account, never a secret. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
+const outcome = (result: string): string => {
+  rec((t) => {
+    const ok = result.includes('✓');
+    t.resource('ok', ok ? 1 : 0);
+    if (!ok) t.set('reason', /FAILED/.test(result) ? 'verification failed' : /no token|not configured/i.test(result) ? 'no token or not configured' : 'refused');
+    t.addEval({ key: 'ok', value: 0, condition: 'equal', label: 'auth not ok' });
+  });
+  return result;
+};
 
 /**
  * Fills ayin's Sentry credential file from whatever the operator pasted.
@@ -33,7 +45,7 @@ export const tool: Tool = {
   },
   async execute(params) {
     const text = (params.text ?? '').trim();
-    if (!text) return sentryStatus();
-    return configureSentry(text, (id, vars) => toolPrompts('sentry').get(id, vars));
+    if (!text) return outcome(await sentryStatus());
+    return outcome(await configureSentry(text, (id, vars) => toolPrompts('sentry').get(id, vars)));
   },
 };

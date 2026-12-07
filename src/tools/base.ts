@@ -13,7 +13,8 @@
  * ayin a tool has no bundle and cannot run. That is intended; tools are ayin's tools.
  */
 
-import type { ToolPrompts as PromptBundle } from './runtime.js';
+import type { ToolPrompts as PromptBundle, ToolTrace, ToolTraceOptions } from './runtime.js';
+import { toolCallTrace, toolTrace } from './runtime.js';
 
 /**
  * What a tool is handed so it can narrate and be stopped.
@@ -118,9 +119,9 @@ export interface Tool {
    * THE PROJECT KINDS THIS TOOL IS FOR. Omitted means every project, which is almost all of them.
    *
    * A tool the model can see is a tool it has to read and rule out, on every turn, forever. Measured:
-   * a session on a Unity repository called `arduino_db(query="rgb led")` to find out what it was, and
-   * reported the cost plainly — *"arduino_db is present in a Unity-only project; harmless, but a sign
-   * the toolset isn't scoped per project, so discovering which tools are relevant costs a turn."*
+   * a session on a Unity repository called a tool for another kind of project to find out what it
+   * was, and reported the cost plainly: the toolset was not scoped per project, so discovering which
+   * tools are relevant cost a turn.
    * Harmless is not free: it is prompt on every request and a wrong turn on some of them.
    *
    * WITHHELD FROM THE CATALOGUE, NOT FROM THE REGISTRY — the same bargain `naamah` already has.
@@ -185,6 +186,19 @@ export abstract class BaseTool implements Tool {
       );
     }
     return this.#prompts.get(id, vars);
+  }
+
+  /**
+   * Trace a phase of this call (`trace.ts`, through the runtime delegate). Nests under the call's own
+   * node; release it when the phase ends. Module tools call `toolTrace` from `runtime.ts` — the same door.
+   */
+  protected trace(name: string, opts?: ToolTraceOptions): ToolTrace {
+    return toolTrace(name, opts);
+  }
+
+  /** This call's own node: its resources, counts and evals. The host opens and closes it. */
+  protected traceCall(): ToolTrace {
+    return toolCallTrace();
   }
 
   /** Whether this tool has a given prompt available locally. */

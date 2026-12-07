@@ -22,7 +22,7 @@
  */
 
 
-import { toolLog, toolConfig } from './runtime.js';
+import { toolLog, toolConfig, toolCallTrace, toolTrace } from './runtime.js';
 
 export const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -212,14 +212,14 @@ async function duckDuckGoInstantAnswer(query: string): Promise<string | null> {
 }
 
 /** SearXNG when configured, else DuckDuckGo. `challenged` survives to the caller — see the header. */
-async function searchWeb(query: string): Promise<{ results: SearchResult[]; challenged: boolean }> {
+async function searchWeb(query: string): Promise<{ results: SearchResult[]; challenged: boolean; engine: string }> {
   if (searxngUrl()) {
     const sx = await searchSearxng(query, 8);
-    if (sx.length > 0) { toolLog().debug('websearch_searxng', { hits: String(sx.length) }); return { results: sx, challenged: false }; }
+    if (sx.length > 0) { toolLog().debug('websearch_searxng', { hits: String(sx.length) }); return { results: sx, challenged: false, engine: 'searxng' }; }
   }
   const ddg = await searchDuckDuckGoHtml(query, 8);
   toolLog().debug('websearch_ddg', { hits: String(ddg.results.length), challenged: String(ddg.challenged) });
-  return ddg;
+  return { ...ddg, engine: 'duckduckgo' };
 }
 
 async function fetchUrlContent(url: string): Promise<string> {
@@ -263,14 +263,39 @@ function rankAndDedup(web: SearchResult[], terms: string[], maxResults: number):
 /** `cacheable: false` keeps a rate-limit blip out of the 15-minute cache — see `webSearch`. */
 async function search(query: string): Promise<{ text: string; cacheable: boolean }> {
   const terms = extractQueryTerms(query);
-  const web = await searchWeb(query);
+  const engineTrace = toolTrace('searchEngine');
+  let web: Awaited<ReturnType<typeof searchWeb>>;
+  try {
+    web = await searchWeb(query);
+    engineTrace.set('engine', web.engine);
+    engineTrace.release({ rawResults: web.results.length, challenged: web.challenged ? 1 : 0 });
+  } catch (e) {
+    engineTrace.release({}, 'error');
+    throw e;
+  }
   const selected = rankAndDedup(web.results, terms, MAX_URLS);
+  const record = (r: { results: number; fetched: number; failedFetches: number; challenged?: boolean; instant?: boolean }): void => {
+    try {
+      const t = toolCallTrace();
+      t.set('engine', web.engine);
+      t.set('challenged', Boolean(r.challenged));
+      t.set('instantAnswer', Boolean(r.instant));
+      t.resource('results', r.results);
+      t.resource('fetched', r.fetched);
+      t.resource('failedFetches', r.failedFetches);
+      if (!r.instant) t.addEval({ key: 'results', value: 0, condition: 'equal', label: 'no web results' });
+    } catch { /* tracing never throws into the tool */ }
+  };
 
   if (selected.length === 0) {
     const instant = await duckDuckGoInstantAnswer(query);
-    if (instant) return { text: `Web search (DuckDuckGo Instant Answer) for "${query}":\n\n${instant}`, cacheable: true };
+    if (instant) {
+      record({ results: 0, fetched: 0, failedFetches: 0, instant: true });
+      return { text: `Web search (DuckDuckGo Instant Answer) for "${query}":\n\n${instant}`, cacheable: true };
+    }
     // The distinction the agent has to act on: rate-limited is "ask again", empty is "look elsewhere".
     if (web.challenged) {
+      record({ results: 0, fetched: 0, failedFetches: 0, challenged: true });
       return {
         text:
           `Web search for "${query}" was RATE-LIMITED, not empty — DuckDuckGo served a challenge page ` +
@@ -280,17 +305,23 @@ async function search(query: string): Promise<{ text: string; cacheable: boolean
         cacheable: false,
       };
     }
+    record({ results: 0, fetched: 0, failedFetches: 0 });
     return { text: `No web results for "${query}".`, cacheable: true };
   }
 
+  const fetchTrace = toolTrace('fetchPages');
+  let failed = 0;
   const digests = await Promise.all(
     selected.map(async (r) => {
       const content = await fetchUrlContent(r.url);
+      if (!content) failed++;
       const body = content && content.length > 100 ? content.slice(0, PER_SOURCE_CHARS) : r.snippet || '(no content)';
       return `### ${r.title}\n${r.url}\n${body}`;
     }),
   );
 
+  fetchTrace.release({ pages: selected.length, failed });
+  record({ results: selected.length, fetched: selected.length - failed, failedFetches: failed });
   const sources = selected.map((r, i) => `${i + 1}. ${r.title} — ${r.url}`).join('\n');
   return { text: `Web search results for "${query}":\n\n${digests.join('\n\n')}\n\nSources:\n${sources}`, cacheable: true };
 }

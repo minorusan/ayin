@@ -1,5 +1,5 @@
 /**
- * Deliverable resolution — turning "this project must end up with `*\/*.ino`" into "here are the
+ * Deliverable resolution — turning "this project must end up with `*\/pubspec.yaml`" into "here are the
  * files that actually exist, or here is the fact that none do".
  *
  * A deliberately tiny matcher rather than a glob dependency: `*` matches within one path segment and
@@ -50,9 +50,8 @@ export function resolvePattern(root: string, pattern: string, limit = 20): strin
 /**
  * Does a path a plan CLAIMS it will write match a deliverable pattern? Same single-star, one-segment
  * semantics as `resolvePattern`, against a string instead of the filesystem — because a plan is
- * validated before any of its files exist. Segment counts must match, so `*\/*.ino` rejects a bare
- * `Sketch.ino`: an Arduino sketch outside a folder of its own name cannot compile, and that is exactly
- * the class of mistake a deliverable pattern encodes.
+ * validated before any of its files exist. Segment counts must match, so `*\/pubspec.yaml` rejects a
+ * bare `pubspec.yaml`: a pattern that names a depth means that depth.
  */
 export function patternMatchesPath(path: string, pattern: string): boolean {
   const parts = path.trim().replace(/^\.\//, '').split('/').filter(Boolean);
@@ -65,47 +64,6 @@ export interface DeliverableStatus {
   deliverable: Deliverable;
   matches: string[];
   satisfied: boolean;
-}
-
-/**
- * Pin tokens a human could wire from this README — THE single implementation.
- *
- * There were three: this file's, `tool/arduino-legit.mjs`'s and `tool/arduino-wiring-audit.mjs`'s. I
- * fixed the audit's through four iterations (first cell only → any cell → header-detected tables →
- * tokens inside a cell) and left the other two on the original narrow regex. They then disagreed on the
- * same file: the audit accepted traffic-light's `| Component | Arduino Pin |` table while legit reported
- * "no pin map". Two instruments that disagree about one artifact cannot both be right, and neither can
- * be trusted. One implementation, imported by both.
- *
- * A HEADER is the row followed by a `|---|` separator — markdown's own rule, and what stops the PARTS
- * table's `| 1 | Arduino Uno |` from contributing a phantom "pin 1". Inside a table already established
- * as a pin map, tokens are harvested from anywhere in a cell, because real pin columns read "Digital 2",
- * "A4 (SDA)", "9 (PWM)".
- */
-export function readmePinTokens(text: string): Set<string> {
-  const found = new Set<string>();
-  const clean = text.replace(/[*`]/g, '');
-  for (const m of clean.matchAll(/\b(?:pin|D)\s*(\d{1,2})\b/gi)) found.add(m[1]);
-  for (const m of clean.matchAll(/\b(A[0-5])\b/g)) found.add(m[1].toUpperCase());
-  if (/LED_BUILTIN|built-?in LED/i.test(clean)) found.add('13');
-
-  const lines = clean.split('\n');
-  const PIN_HEADER = /\b(pin|pins|gpio|signal|wiring|connection|connects to)\b/i;
-  let inPinTable = false;
-  for (let i = 0; i < lines.length; i++) {
-    const row = lines[i].match(/^\|(.+)\|\s*$/);
-    if (!row) { inPinTable = false; continue; }
-    if (/^[\s|:-]+$/.test(lines[i])) continue;
-    const cells = row[1].split('|').map((c) => c.trim());
-    if (/^[\s|:-]+$/.test(lines[i + 1] ?? '')) { inPinTable = cells.some((c) => PIN_HEADER.test(c)); continue; }
-    if (!inPinTable) continue;
-    for (const c of cells) for (const m of c.matchAll(/\b(\d{1,2}|A[0-5])\b/gi)) found.add(m[1].toUpperCase());
-  }
-  return found;
-}
-
-export function readmeHasPinMap(text: string): boolean {
-  return readmePinTokens(text).size > 0;
 }
 
 /**
@@ -126,13 +84,10 @@ export const README_STUB_BANNER = 'an empty stub created by ayin at project star
  * Measured: on the grounding-only path the stub shipped untouched, because the plan
  * document had been the only thing telling the agent to fill it in.
  *
- * GENERIC, AND IT HAD TO BE SPLIT TO BECOME SO. This is `qa/base`'s check, and `qa/base` serves `"*"` —
- * every project type without a handler of its own. It used to end with two ARDUINO requirements, so a
- * Python project that had just been created by plan mode failed QA on
- * "no `arduino-cli compile`/`upload` command and no mention of the Arduino IDE". Measured: the gate
- * spent all three of its fix passes on it, and the model refused each time — correctly, calling it a
- * misconfiguration — so the turn ended with the budget gone and nothing fixed. The board-specific half
- * now lives in `arduinoReadmeSubstance`, where the board-specific executor can ask for it.
+ * GENERIC ON PURPOSE. This is `qa/base`'s check, and `qa/base` serves `"*"` — every project type
+ * without a handler of its own. A requirement that only one project type can satisfy does not belong
+ * here: on every other type it is unsatisfiable, and a hard fact nobody can satisfy eats the whole fix
+ * budget (measured: three fix passes spent, the model rightly refusing each one).
  */
 export function readmeSubstance(root: string): { ok: boolean; detail: string } {
   const path = join(root, 'README.md');
@@ -160,37 +115,6 @@ export function readmeSubstance(root: string): { ok: boolean; detail: string } {
     return { ok: false, detail: `README.md is only ${text.trim().length} chars — too short to say what this is, how to run it and how to check it works` };
   }
   return { ok: true, detail: `README.md is present and filled in (${text.length} chars, no stub markers left)` };
-}
-
-/**
- * The generic check, plus the two facts an ARDUINO README is useless without.
- *
- * ENFORCE, DO NOT REQUEST — the lesson from the TODO markers, applied to the next soft requirement
- * that turned out to be a coin flip. The confirmation run's reaction-timer shipped a README with a
- * parts list and a pin map and NO way to build the thing; the same project with the same prompt had
- * produced them one run earlier. A requirement the deliverable list asks for and nothing checks is
- * satisfied at the model's discretion, which is another way of saying sometimes.
- *
- * Two facts, both cheap to state and both useless if absent: how do I build this, and which pin goes
- * where. A README missing either is not documentation of an Arduino project, it is a description of
- * one. Asked for HERE and not in the shared check, because on a Python project they are not merely
- * irrelevant — they are unsatisfiable, and a hard fact nobody can satisfy eats the whole fix budget.
- */
-export function arduinoReadmeSubstance(root: string): { ok: boolean; detail: string } {
-  const generic = readmeSubstance(root);
-  if (!generic.ok) return generic;
-
-  const text = readFileSync(join(root, 'README.md'), 'utf8');
-  if (!/arduino-cli|Arduino IDE|\bupload\b/i.test(text)) {
-    return {
-      ok: false,
-      detail: 'README.md has no build/upload instructions — no `arduino-cli compile`/`upload` command and no mention of the Arduino IDE. A reader cannot get this onto a board.',
-    };
-  }
-  if (!readmeHasPinMap(text)) {
-    return { ok: false, detail: 'README.md names no pins — a wiring section with no pin map cannot be followed' };
-  }
-  return { ok: true, detail: `README.md is present and filled in (${text.length} chars, no stub markers, has a pin map and build instructions)` };
 }
 
 export function checkDeliverables(root: string, deliverables: Deliverable[], pending: string[] = []): DeliverableStatus[] {
@@ -222,8 +146,8 @@ function relativeTo(root: string, path: string): string {
 
 /**
  * The deliverable set as ONE fact line for the judge. Missing REQUIRED deliverables are named with
- * the reason they exist, because "the wiring diagram is missing" without "wiring is shown, never
- * narrated" reads as bureaucracy and gets argued with.
+ * the reason they exist, because "the README is missing" without why the project needs one
+ * reads as bureaucracy and gets argued with.
  */
 export function renderDeliverables(root: string, statuses: DeliverableStatus[]): { ok: boolean; detail: string } {
   const rel = (p: string) => p.startsWith(root) ? p.slice(root.length).replace(/^\//, '') : p;

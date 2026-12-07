@@ -3,15 +3,14 @@
  *
  * WHY THIS EXISTS. The three gates were written against one implicit project shape: a Node/web repo
  * with a package.json, an HTTP server and a logger module. That assumption is baked into their
- * output, and on any other kind of project it does not merely go quiet — it actively misleads. An
- * Arduino sketch surveyed by the generic planner is told it has "NO logging facility found — the plan
- * must add one" (the answer is `Serial.begin`, not a logger module) and "bind the server to all
- * interfaces or the page will be invisible" (there is no page). The gate was steering the work wrong.
+ * output, and on any other kind of project it does not merely go quiet — it actively misleads. A
+ * Unity project surveyed by the generic planner is told "bind the server to all interfaces or the
+ * page will be invisible" (there is no page). The gate was steering the work wrong.
  *
  * So the shape is: ONE base implementation that is exactly what the gates did before, plus a
  * per-project-type implementation that overrides only what genuinely differs. Selection is by
  * DETECTED PROJECT TYPE, recomputed on every call — never cached across turns, because the working
- * directory changes mid-session (`cd ../unity-thing`) and a stale pick would apply Arduino rules to a
+ * directory changes mid-session (`cd ../unity-thing`) and a stale pick would apply Flutter rules to a
  * Unity project without a single visible symptom.
  *
  * DECLARATION LIVES IN DATA, NOT IN A SWITCH. Every executor ships a `config.json` beside it naming
@@ -27,7 +26,6 @@ import type { ChangedFile } from '../qa/probes.js';
  * executor serves it, and that is exactly the behaviour the gates had before executors existed.
  */
 export type ProjectType =
-  | 'arduino'
   | 'unity'
   | 'flutter'
   | 'node'
@@ -38,7 +36,7 @@ export type ProjectType =
   | 'unknown';
 
 export const PROJECT_TYPES: ProjectType[] = [
-  'arduino', 'unity', 'flutter', 'node', 'rust', 'go', 'python', 'dotnet', 'unknown',
+  'unity', 'flutter', 'node', 'rust', 'go', 'python', 'dotnet', 'unknown',
 ];
 
 /** The three gates an executor can specialise. One executor object serves exactly one kind. */
@@ -79,17 +77,15 @@ export interface ExecutorConfig {
 export interface ProjectContext {
   root: string;
   type: ProjectType;
-  /** Short phrase naming the evidence — `"RgbCycle/RgbCycle.ino"`, `"pubspec.yaml"`, `"the request"`. */
+  /** Short phrase naming the evidence — `"app/pubspec.yaml"`, `"ProjectSettings/"`, `"the request"`. */
   evidence: string;
   /**
    * True when the directory holds no project of this type YET and the type came from the REQUEST
    * rather than from files on disk.
    *
-   * This flag is the whole reason "create an Arduino project" used to get no Arduino treatment at
-   * all: every Arduino hook in the codebase keys off `isArduinoProject(root)`, which needs an `.ino`
-   * to already exist. On the one turn where the grounding matters most — the turn that CREATES the
-   * sketch — there is no sketch yet, so the catalog was withheld and the plan was written from
-   * recall. Greenfield detection closes that hole.
+   * On the one turn where project-type grounding matters most — the turn that CREATES the project —
+   * nothing is on disk yet, so a check that needs files to exist withholds it and the plan is written
+   * from recall. Greenfield detection closes that hole.
    */
   greenfield: boolean;
   /**
@@ -98,9 +94,8 @@ export interface ProjectContext {
    *
    * It exists because a person setting up a new project is very often standing one level ABOVE it:
    * *"build a Python website in testwebsite-2"*, typed in a folder that holds ten other projects.
-   * Measured, and it went wrong in every way at once — the directory walk found a sibling's
-   * `Arduino/2/Janitor/Janitor.ino` three levels down, declared the whole container an Arduino
-   * project, and handed the request the component catalog.
+   * Measured, and it went wrong in every way at once — the directory walk found a sibling project's
+   * file three levels down and declared the whole container that sibling's type.
    *
    * `root` stays where the AGENT IS, because every path a plan states is relative to that, so an
    * executor honouring this **prefixes its deliverable patterns** with it rather than resolving
@@ -116,16 +111,16 @@ export interface ProjectContext {
  * never as a reviewer's impression of whether the work seems complete.
  */
 export interface Deliverable {
-  /** Human label — "the sketch", "the wiring diagram". */
+  /** Human label — "the manifest", "the README". */
   label: string;
   /**
    * Glob-ish relative patterns, resolved against the project root; ANY match satisfies it. Only `*`
-   * is supported and it does not cross a directory separator — enough for `*\/*.ino`, and small
+   * is supported and it does not cross a directory separator — enough for `*\/pubspec.yaml`, and small
    * enough to stay readable.
    *
    * A LIST, not one pattern, because the same deliverable legitimately sits at different depths
-   * depending on where the operator is standing. An Arduino sketch lives at `RgbCycle/RgbCycle.ino`
-   * seen from the parent directory and at `RgbCycle.ino` seen from inside the sketch folder — both
+   * depending on where the operator is standing. A manifest lives at `app/pubspec.yaml` seen from
+   * the parent directory and at `pubspec.yaml` seen from inside the project folder — both
    * are the same correct project, and a single-pattern check would report the second one MISSING and
    * send the agent off to "create" a file that is already there.
    */
@@ -147,9 +142,9 @@ export interface ProbeFact {
    * When true, `ok: false` FAILS THE GATE OUTRIGHT — the judge is not consulted about it.
    *
    * Because handing a deterministic fact to a model and letting the model decide is not enforcement,
-   * it is a suggestion with extra steps. Measured: motor-transistor's README shipped with no pin map
-   * at all, and the log reads `QA FAIL 1/3` → agent fixes something → `QA PASS 2/3`. The
-   * `readme-substance` fact said "names no pins" and the judge passed the turn anyway. I had called
+   * it is a suggestion with extra steps. Measured: a README failed its `readme-substance` fact, the
+   * log reads `QA FAIL 1/3` → agent fixes something else → `QA PASS 2/3`, and the judge passed the
+   * turn with the fact still failing. I had called
    * that "enforce, don't request" after moving the check out of a prompt; it was still a request,
    * addressed to a different reader.
    *
@@ -163,7 +158,7 @@ export interface ProbeFact {
 export interface PrepareResult {
   /** Artifacts produced before the judge ran, as absolute paths — reported to the user. */
   produced: string[];
-  /** Sketch/unit paths already handled, so a later hook in the same turn does not redo the work. */
+  /** Unit paths already handled, so a later hook in the same turn does not redo the work. */
   handled: Set<string>;
   notes: string[];
 }
@@ -179,18 +174,17 @@ export interface PlanExecutor {
    */
   survey(ctx: ProjectContext): string;
   /**
-   * Reference material the plan must be grounded in rather than recall (a component catalog).
+   * Reference material the plan must be grounded in rather than recall (a rules sheet).
    *
    * `request` is the user's own text, passed as a RETRIEVAL QUERY. Grounding material is the largest
-   * thing any of these prompts interpolates — the Arduino catalog dumped whole was 10,196 characters
-   * on every plan, for a project using four of its twenty-eight components. Every irrelevant entry is
-   * a distractor, and distractors are the measured cause of degraded instruction-following. An
+   * thing any of these prompts interpolates, and a corpus dumped whole is mostly entries the project
+   * does not use. Every irrelevant entry is a distractor, and distractors are the measured cause of degraded instruction-following. An
    * executor with reference material should retrieve against this query, not dump.
    */
   grounding(ctx: ProjectContext, request?: string): string;
   /** What must exist on disk when the work is done. */
   deliverables(ctx: ProjectContext): Deliverable[];
-  /** How a feature in THIS kind of project is watched working — a logger module, or Serial Monitor. */
+  /** How a feature in THIS kind of project is watched working — a logger module, or an in-app log view. */
   observability(ctx: ProjectContext): string;
   /**
    * Deterministic project scaffolding. Returns the paths it created.
@@ -217,6 +211,12 @@ export interface PlanExecutor {
  */
 export interface ScaffoldOpts {
   dryRun?: boolean;
+  /**
+   * The caller runs the slow toolchain half (Flutter's `pub get` + route generator) itself and waits
+   * for it — the `scaffold` tool does, so the project it hands back already compiles. Plan mode leaves
+   * it unset and gets the background pass, because its `scaffold()` runs synchronously inside a turn.
+   */
+  deferToolchain?: boolean;
 }
 
 export interface QaExecutor {
@@ -224,9 +224,8 @@ export interface QaExecutor {
   /**
    * Produce the artifacts this project type's criteria require, BEFORE the judge reads anything.
    *
-   * This ordering is load-bearing. The Arduino wiring criterion asks whether the reply references a
-   * rendered `.wiring.puml`; the diagram used to be generated only AFTER a QA pass succeeded, so
-   * pass 1 judged a project whose diagram did not exist yet, failed it, and spent a whole fix pass
+   * This ordering is load-bearing. An artifact generated only AFTER a QA pass succeeded meant
+   * pass 1 judged a project whose artifact did not exist yet, failed it, and spent a whole fix pass
    * (two LLM calls plus the agent's own round) arriving where the system was going to arrive anyway.
    * Preparing first makes the criterion answerable on the first pass.
    */

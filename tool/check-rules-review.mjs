@@ -54,11 +54,15 @@ async function run(withRules, via = 'reply') {
       let content = 'ok';
       if (main) {
         seen.push({ sys, all });
-        const wrote = all.includes('<tool_response>');
+        // A tool result arrives as a native `tool` message or, in the XML dialects, as <tool_response>.
+        const wrote = all.includes('<tool_response>') || messages.some((m) => m.role === 'tool');
         const reviewed = all.includes(REVIEW);
         if (!wrote) content = call('write_file', { path: 'notes.txt', content: 'hello\n' });
         else if (!withRules && !all.includes('Wrote notes.txt')) content = 'Wrote notes.txt with hello.';
-        else if (withRules && !reviewed) content = via === 'finish' ? call('finish', { summary: 'Wrote notes.txt.' }) : 'Wrote notes.txt with hello.';
+        // A reply mid-work is not an exit (only finish() ends a working turn): the model replies once,
+        // is told it stopped without a call, and then finishes — the review holds that finish.
+        else if (withRules && !reviewed) content = via === 'finish' || all.includes('Wrote notes.txt with hello.')
+          ? call('finish', { summary: 'Wrote notes.txt.' }) : 'Wrote notes.txt with hello.';
         else content = call('finish', { summary: 'Wrote notes.txt; checked against the rules: no violation.' });
       }
       res.setHeader('content-type', 'application/json');
@@ -95,7 +99,7 @@ const reviews = final.split(REVIEW).length - 1;
 ok(reviews === 1, 'the review is asked exactly once when the model then changes nothing', `${reviews}`);
 const at = final.indexOf(REVIEW);
 ok(at >= 0 && final.slice(at, at + 400).includes('- notes.txt'), 'the review names the file that was written');
-ok(/repo rules loaded — \.ayin\/ayin\.md/.test(a.out), 'startup says which rules file loaded');
+ok(/repo rules loaded — .*\.ayin[\\/]ayin\.md/.test(a.out), 'startup says which rules file loaded');
 // The system message carries nothing per-turn, so a new prompt cannot invalidate the cached prefix.
 ok(a.seen.every((s) => s.sys === a.seen[0].sys), 'the system message is byte-identical on every round');
 ok(a.seen.every((s) => !s.sys.includes('Write hello into notes.txt') && !s.sys.includes('<turn_context>')), 'and holds neither the prompt nor the turn context');

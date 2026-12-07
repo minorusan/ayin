@@ -20,6 +20,7 @@
 
 import type { Tool } from '../base.js';
 import { undoLast } from '../../edits/ledger.js';
+import { toolCallTrace } from '../runtime.js';
 
 export const tool: Tool = {
   name: 'undo_edit',
@@ -40,6 +41,11 @@ export const tool: Tool = {
       path: params.path ? String(params.path) : undefined,
       force: String(params.force ?? '').toLowerCase() === 'true',
     });
+    const trace = toolCallTrace();
+    const refused = /^(error|refus|cannot|nothing|no )/i.test(outcome.message) ? 1 : 0;
+    trace.resource('refused', refused);
+    trace.set('forced', String(params.force ?? '').toLowerCase() === 'true');
+    trace.addEval({ key: 'refused', value: 0, condition: 'more', label: 'undo refused' });
     return outcome.message;
   },
 };

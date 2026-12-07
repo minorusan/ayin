@@ -33,6 +33,7 @@ import { findersFor } from '../../indulge/hooks/registry.js';
 import { assetForGuid } from '../../indulge/finders/unity.js';
 import { projectRoot } from '../../qa/probes.js';
 import { resolveAgainstCwd } from '../lib.js';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 
 /** Hits per finder. Past this the answer stops being a list and becomes a file to read. */
 const DEFAULT_LIMIT = 40;
@@ -56,6 +57,9 @@ export const tool: Tool = {
   ],
 
   async execute(params) {
+    const c = toolCallTrace();
+    c.addEval({ key: 'references', value: 0, condition: 'equal', label: 'no references found' });
+    c.addEval({ key: 'failedFinders', value: 0, condition: 'more', label: 'a finder failed' });
     const target = String(params.target ?? '').trim();
     if (!target) return 'Error: target required';
 
@@ -64,7 +68,7 @@ export const tool: Tool = {
 
     const isGuid = GUID.test(target);
     const abs = isGuid ? target : resolveAgainstCwd(target);
-    if (!isGuid && !existsSync(abs)) return `Error: file not found: ${target}`;
+    if (!isGuid && !existsSync(abs)) { c.resource('notFound', 1); return `Error: file not found: ${target}`; }
 
     // The repository, not the cwd: references live anywhere in the project, and a tool run from a
     // subdirectory must not answer only for that subdirectory.
@@ -85,7 +89,10 @@ export const tool: Tool = {
       out.push(asset ? `guid ${target} is ${asset}` : `guid ${target} — no .meta in this project declares it`);
     }
 
+    c.set('target', isGuid ? 'guid' : 'file');
+    c.resource('finders', finders.length);
     if (finders.length === 0) {
+      c.resource('references', 0);
       out.push(`No finder can answer for ${shown}.`);
       out.push('A Unity asset needs a .meta beside it; a source file needs to declare a type in a language'
         + ' ayin parses (C#, TypeScript, Dart, Python, Go, Rust, Ruby, Java, C++).');
@@ -95,9 +102,14 @@ export const tool: Tool = {
     let total = 0;
     for (const finder of finders) {
       let hits;
+      const ph = toolTrace(`finder:${finder.id}`);
       try {
         hits = finder.find(isGuid ? target : abs, root, limit);
+        ph.release({ hits: hits.length });
       } catch (err) {
+        ph.fail(err instanceof Error ? err.message : String(err));
+        ph.release({}, 'error');
+        c.count('failedFinders');
         // A broken finder degrades the answer; it never costs the other one.
         out.push('', `[${finder.id}] failed: ${err instanceof Error ? err.message : String(err)}`);
         continue;
@@ -109,6 +121,7 @@ export const tool: Tool = {
       if (hits.length >= limit) out.push(`  … stopped at ${limit} — raise limit= for more`);
     }
 
+    c.resource('references', total);
     out.unshift(`References to ${shown} — ${total} hit(s) from ${finders.length} finder(s)`);
     return out.join('\n');
   },

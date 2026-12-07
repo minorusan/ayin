@@ -28,6 +28,9 @@
     "check:background": "node tool/check-background.mjs",
     "check:explore": "node tool/check-explore.mjs",
     "check:watch": "node tool/check-watch.mjs",
+    "check:trace": "node tool/check-trace.mjs",
+    "replay:record": "node tool/check-agent-replay.mjs record base",
+    "check:replay": "node tool/check-agent-replay.mjs check base",
     "check:indulge": "node tool/check-indulge.mjs",
     "check:modes": "node tool/check-modes.mjs",
     "check:bang": "node tool/check-bang.mjs",
@@ -47,7 +50,6 @@
     "prebuild": "node tool/check-glyphs.mjs && node tool/check-hygiene.mjs",
     "check:prompts": "node tool/check-prompts.mjs",
     "audit:prompts": "node tool/dump-prompts.mjs",
-    "bench:arduino": "node tool/arduino-bench.mjs",
     "postbuild": "node tool/copy-executor-configs.mjs && node tool/check-prompts.mjs && node tool/check-orphans.mjs && node tool/check-tool-icons.mjs && node tool/mark-bin-exec.mjs",
     "release": "npm publish --registry ${AYIN_REGISTRY:?set AYIN_REGISTRY to your private registry}",
     "check:sentinaile": "node tool/check-sentinaile.mjs",
@@ -102,7 +104,8 @@
     "openai": "^7.4.0",
     "sharp": "^0.33.5",
     "undici": "^6.20.0",
-    "web-tree-sitter": "^0.25.10"
+    "web-tree-sitter": "^0.25.10",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/blessed": "^0.1.25",

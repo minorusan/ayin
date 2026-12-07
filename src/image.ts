@@ -83,6 +83,11 @@ export function addPendingImage(b64: string): void {
   pendingImages.push(b64);
 }
 
+/** Is an image waiting for the next model call? Asked by a transport that cannot carry one. */
+export function hasPendingImages(): boolean {
+  return pendingImages.length > 0;
+}
+
 export function takePendingImages(): string[] {
   if (pendingImages.length === 0) return [];
   const out = pendingImages.slice();

@@ -470,6 +470,19 @@ export function createOpenAiProvider(vendorId: string = 'openai'): LlmProvider {
       const req = (m: string): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming => ({
         model: m,
         messages: messages.map((mm, i) => {
+          if (mm.toolCalls?.length) {
+            return {
+              role: 'assistant' as const,
+              content: mm.content || null,
+              tool_calls: mm.toolCalls.map((c) => ({
+                id: c.id, type: 'function' as const,
+                function: { name: c.name, arguments: JSON.stringify(c.arguments) },
+              })),
+            };
+          }
+          if (mm.role === 'tool' && mm.toolCallId) {
+            return { role: 'tool' as const, tool_call_id: mm.toolCallId, content: mm.content };
+          }
           const role = mm.role as 'system' | 'user' | 'assistant';
           if (!images.length || i !== lastUser) return { role, content: mm.content };
           return {

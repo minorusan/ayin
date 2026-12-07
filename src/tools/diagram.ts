@@ -26,13 +26,6 @@
  * resolves those at render time — reading local files or fetching URLs into the image — which is a
  * neat exfiltration path for anything that can influence the model's output.
  *
- * ARDUINO WIRING DOES NOT LIVE HERE. This tool used to have a keyword-triggered "wiring mode"
- * (`isWiringRequest`, rendering ASCII instead of an image) with NO grounding at all — it never
- * imported arduino-db, so a "wiring" request just got a generic, ungrounded PlantUML diagram of
- * whatever the model imagined. That mode is gone; `arduino_diagram` (`tools/arduino-diagram.ts`)
- * replaces it — grounded in the real sketch's pins and the real component catalog, rendered as a
- * board+component rectangle diagram, not ASCII.
- *
  * Env: AYIN_PUML_BIN (default `plantuml`) · AYIN_PUML_DIR (default cwd) · AYIN_PUML_RENDER
  * (svg|png|0, default svg) · AYIN_PUML_SERVER (opt-in) · opening is decided by editor.ts
  * (AYIN_EDITOR_OPEN=present|always|never, default present — see there) ·
@@ -47,7 +40,7 @@ import { isAbsolute, join } from 'node:path';
 
 
 
-import { toolLlm, toolLog, toolOpenInEditor, toolPrompts, type ToolPrompts, toolWorkDir} from './runtime.js';
+import { toolLlm, toolLog, toolOpenInEditor, toolPrompts, type ToolPrompts, toolWorkDir, toolCallTrace } from './runtime.js';
 
 /**
  * This tool's prompt namespace — `prompts/diagram/*.txt`, materialized into the operator's local
@@ -268,6 +261,16 @@ export async function diagramExecute(params: Record<string, string>): Promise<st
   const render = params.render?.toLowerCase();
   const validRender = render === 'svg' || render === 'png' || render === '0' ? render : undefined;
   const r = await makeDiagram(subject, { kind: params.kind, context: params.context, render: validRender });
+  try {
+    const t = toolCallTrace();
+    t.set('kind', params.kind || r.kind || 'auto');
+    t.set('unverified', Boolean(r.unverified));
+    t.resource('rounds', r.rounds);
+    t.resource('ok', r.ok ? 1 : 0);
+    t.resource('rendered', r.image ? 1 : 0);
+    t.resource('sourceChars', r.source?.length ?? 0);
+    t.addEval({ key: 'ok', value: 0, condition: 'equal', label: 'diagram failed' });
+  } catch { /* tracing never throws into the tool */ }
   return formatDiagramResult(r);
 }
 

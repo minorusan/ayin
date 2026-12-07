@@ -1,4 +1,5 @@
 import type { Tool } from '../base.js';
+import { toolCallTrace } from '../runtime.js';
 
 /**
  * `finish` — the ONLY way a working turn ends, and the reason ayin no longer has to guess.
@@ -55,14 +56,20 @@ export const tool: Tool = {
     },
   ],
   async execute(params) {
+    const trace = toolCallTrace();
+    trace.addEval({ key: 'refused', value: 0, condition: 'more', label: 'finish without summary' });
     const summary = String(params.summary ?? '').trim();
+    trace.resource('summaryChars', summary.length);
     // FAIL LOUD ON AN EMPTY SUMMARY rather than ending the turn with nothing to show. A finish with no
     // content is the silent stop this tool exists to abolish, wearing the new vocabulary.
     if (!summary) {
+      trace.resource('refused', 1);
+      trace.set('reason', 'emptySummary');
       return 'Error: summary required — finish() ends the turn, so it must say what was done or found. '
         + 'If you are not finished, take the next step instead.';
     }
     const cause = String(params.cause ?? '').trim();
+    if (cause) trace.set('cause', cause.slice(0, 200));
     return cause ? `${summary}\n\nCause: ${cause}` : summary;
   },
 };

@@ -48,14 +48,4 @@ export function looksLikeDeferral(text: string, didWork: boolean): boolean {
   return DEFERRAL.test(t);
 }
 
-/**
- * What to say back. One nudge only — the caller enforces that.
- *
- * Names the specific move rather than scolding: a model told "you are slacking" has nothing to act
- * on, while a model told "you have the tools, use them now" does. Kept short because it arrives at
- * the end of a long window, where a paragraph is skimmed.
- */
-export const DEFERRAL_NUDGE =
-  'That names what to look for, not what you found — which leaves the work where it started.\n'
-  + 'You have the tools. Run the search now and answer from what it returns: the file, the line, and '
-  + 'the change. If you look and genuinely cannot determine it, say exactly that and say what blocked you.';
+// What to say back lives in `prompts/ayin/deferralNudge.txt` — one nudge only, the caller enforces that.

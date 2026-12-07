@@ -9,6 +9,7 @@ import { attributeFile } from '../../indulge/attribution.js';
 import { coverage, recordRead, takeEditNotes } from '../readGuard.js';
 import { getArtifactsDir } from '../../artifacts.js';
 import { skeletonOf } from '../skeleton.js';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 import { AROUND_DEFAULT, centeredWindow, clampSpan, describeSpans, slideWindow, snapEnd, snapStart, spanLines, unreadRanges } from '../readWindow.js';
 
 /**
@@ -75,8 +76,16 @@ const EDIT_NOTE_MAX_CHARS = 1_200;
 function structureReply(
   resolved: string, shown: string, text: string, budget: number, total: number, why: string,
 ): string | null {
-  const skel = skeletonOf(resolved, text, budget);
+  const ph = toolTrace('skeleton');
+  let skel: ReturnType<typeof skeletonOf>;
+  try { skel = skeletonOf(resolved, text, budget); } finally {
+    ph.release({ lines: total });
+  }
+  const c = toolCallTrace();
   if (!skel) return null;
+  c.set('kind', 'structure');
+  c.set('why', why);
+  c.resource('members', Number(skel.members) || 0);
   log('INFO', 'read_file_skeleton', {
     path: shown, tier: skel.tier, types: String(skel.types), members: String(skel.members),
     lines: String(total), why,
@@ -107,13 +116,18 @@ export const tool: Tool = {
       { name: 'structure', type: 'string', description: 'true returns the file\'s SHAPE instead of its lines: every type, every member, each with its exact line range, no bodies. Ask for it when you want the API surface — the fields, the methods, the lifecycle hooks — rather than the code. Then `expand_method` for one body.', required: false },
     ],
     async execute(params) {
+      const c = toolCallTrace();
+      c.addEval({ key: 'notFound', value: 0, condition: 'more', label: 'file not found' });
+      c.addEval({ key: 'repeatRead', value: 2, condition: 'more', label: 'same file windowed 3+ times' });
       if (!params.path) return 'Error: path required';
       const resolved = resolveAgainstCwd(params.path);
       if (!existsSync(resolved)) {
+        c.resource('notFound', 1);
         return `Error: file not found: ${params.path}.${suggestSimilarPaths(params.path)}`;
       }
       const ext = extname(resolved).toLowerCase();
       if (ext === '.pdf') {
+        c.resource('refused', 1); c.set('reason', 'pdf');
         return `Error: no vision encoder here reads PDF. Rasterize to PNG first, e.g.:\n  pdftoppm -r 200 -png "${resolved}" /tmp/page\n  read_file /tmp/page-1.png`;
       }
       /**
@@ -158,6 +172,7 @@ export const tool: Tool = {
           + `${await reader.execute({ path: resolved })}`;
       }
       if (isImagePath(resolved)) {
+        c.set('kind', 'image');
         /**
          * ASK BEFORE ATTACHING. An image handed to a model with no vision encoder does not come back
          * as a worse answer — Ollama refuses the whole request with HTTP 400 "Multimodal data provided,
@@ -197,13 +212,16 @@ export const tool: Tool = {
       }
       const raw = readFileSync(resolved);
       // utf-8 decoding a binary produced pages of mojibake in the window. Say what it is instead.
+      c.resource('bytes', raw.length);
       if (raw.includes(0)) {
+        c.resource('refused', 1); c.set('reason', 'binary');
         return `Error: ${params.path} is a binary file (${(raw.length / 1024).toFixed(1)} KB). Use bash (file, strings, xxd) if you need to inspect it.`;
       }
       const text = raw.toString('utf-8');
       // See `isArtifactPath`. Returned verbatim, before any of the machinery below can describe a
       // saved tool result as if it were the file that result was about.
       if (isArtifactPath(resolved)) {
+        c.set('kind', 'artifact');
         const tool = /t\d+-([a-z_]+)\.txt$/.exec(basename(resolved))?.[1] ?? 'a tool';
         return `[saved output of \`${tool}\`, returned verbatim — this is a RESULT, not a file. Any line `
           + `numbers in it are the ones ${tool} printed, so they do not address this file and an offset `
@@ -295,6 +313,7 @@ export const tool: Tool = {
       if (askedOffset || askedAround) {
         const n = (windowedReads.get(resolved) ?? 0) + 1;
         windowedReads.set(resolved, n);
+        c.resource('repeatRead', n);
         /**
          * EXACTLY ONCE, and `===` is the whole reason.
          *
@@ -382,6 +401,7 @@ export const tool: Tool = {
       }
 
       if (askedOffset > total) {
+        c.set('reason', 'offsetPastEnd');
         return `Error: offset ${askedOffset} is past the end of ${params.path} (${total} lines).`;
       }
       const off2 = span[0] - 1;
@@ -415,8 +435,16 @@ export const tool: Tool = {
        * to know 1-800 was already behind it. The complement is the honest answer, and it is the number the
        * next call needs.
        */
+      c.set('kind', 'text');
+      c.resource('totalLines', total);
+      c.resource('lines', slice.length + (outlineTail ? outlineTail[1] - outlineTail[0] + 1 : 0));
+      c.resource('rangeStart', span[0]);
+      c.resource('rangeEnd', lastShown);
+      if (slidPast) c.resource('slid', 1);
+      if (already) c.resource('seenBefore', 1);
       const covered = [...(seen?.spans ?? []), span, ...(outlineTail ? [outlineTail] : [])] as [number, number][];
       const unread = unreadRanges(covered, total);
+      c.resource('truncated', unread.length ? 1 : 0);
       const capNote = askedLimit && askedLimit > maxLines ? `; limit is capped at ${maxLines} lines/call by the served model's context` : '';
       /**
        * A TOOL THE MODEL DOES NOT KNOW APPLIES IS A TOOL THAT DOES NOT EXIST.

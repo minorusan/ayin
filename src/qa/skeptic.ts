@@ -193,7 +193,7 @@ function turnDiff(root: string, files: ChangedFile[]): { text: string; clipped: 
  * why a pure comment edit produces no needles and costs nothing.
  *
  * Deliberately regex, not a parser. A TypeScript AST would be more precise on TypeScript and useless
- * on the Dart, C# and Arduino repos this same gate runs in; a name that appears in a changed line is
+ * on the Dart and C# repos this same gate runs in; a name that appears in a changed line is
  * a good enough needle for grep to do the real work.
  */
 const SYMBOL_RE = /\b(?:export\s+(?:default\s+)?(?:async\s+)?)?(?:function|class|interface|type|enum|const|let|var|def|fn|struct|void|public|private|protected)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g;

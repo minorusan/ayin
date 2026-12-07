@@ -2,6 +2,7 @@ import type { Tool } from '../base.js';
 import { FIND_LIMIT, boolParam, execAsync, resolveAgainstCwd, shq, suggestSimilarPaths } from '../lib.js';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 
 const CWD = process.cwd();
 
@@ -37,8 +38,12 @@ export const tool: Tool = {
     ],
 
     async execute(params) {
+      const c = toolCallTrace();
+      c.addEval({ key: 'results', value: 0, condition: 'equal', label: 'no files matched' });
+      c.addEval({ key: 'capped', value: 0, condition: 'more', label: 'result list capped' });
       if (!params.path || !params.pattern) return 'Error: path and pattern required';
       if (!existsSync(resolveAgainstCwd(params.path))) {
+        c.resource('notFound', 1);
         return `Error: path not found: ${params.path}.${suggestSimilarPaths(params.path)}`;
       }
       // `-name` only ever sees the basename, so a model passing "*/handlers/*.ts" got nothing. Route a
@@ -60,10 +65,14 @@ export const tool: Tool = {
         ? ` -newermt ${shq(`${m[1]} ${{ m: 'minutes', h: 'hours', d: 'days' }[m[2].toLowerCase() as 'm' | 'h' | 'd']} ago`)}`
         : '';
       const excl = params.exclude ? ` -not -path ${shq(String(params.exclude))}` : '';
-      const out = await execAsync(
+      const walk = toolTrace('find');
+      let out: string;
+      try {
+        out = await execAsync(
         `find ${shq(String(params.path))}${depthArg} ${flag} ${shq(pattern)}${newer}${excl} ${PRUNED} | head -${FIND_LIMIT + 1}`,
         { cwd: CWD },
-      );
+        );
+      } finally { walk.release(); }
       // find prints in TRAVERSAL order, so `head` used to hand back whatever the filesystem yielded
       // first — an exact-name match could lose its place to thirty generated siblings. Rank before
       // cutting: exact basename, then prefix, then the shallowest path (the main file usually sits
@@ -79,6 +88,8 @@ export const tool: Tool = {
       const lines = (out === '(no output)' ? [] : out.split('\n').filter((l) => l.trim())).sort(
         (a, b) => rankScore(a) - rankScore(b),
       );
+      c.resource('results', Math.min(lines.length, FIND_LIMIT));
+      c.resource('capped', lines.length > FIND_LIMIT ? 1 : 0);
       if (!lines.length) {
         /**
          * A MISS SHOULD SAY WHERE THESE FILES DO LIVE, not list ways to guess again.

@@ -205,10 +205,9 @@ export async function runTests(root: string): Promise<TestResult> {
 /**
  * `dart run build_runner build`, run in `prepare()` when the generated routes are missing or stale.
  *
- * WHY QA GENERATES RATHER THAN COMPLAINS. This is the arduino lesson, which cost a measured fix pass:
- * the wiring criterion asked whether the reply referenced a rendered diagram, the diagram was produced
- * only AFTER a pass succeeded, so pass 1 judged a project whose artifact did not exist yet. Here the
- * same shape is worse — a route added without re-running the generator makes `flutter analyze` fail on
+ * WHY QA GENERATES RATHER THAN COMPLAINS. An artifact produced only AFTER a pass succeeds means pass 1
+ * judges a project whose artifact does not exist yet, and that costs a measured fix pass. Here it is
+ * worse — a route added without re-running the generator makes `flutter analyze` fail on
  * an undefined name, so EVERY route-adding turn would burn a pass on a command with no decision in it.
  * Preparing first makes both the analyzer and the routing facts answerable on the first pass.
  *

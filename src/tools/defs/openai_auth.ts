@@ -1,6 +1,6 @@
 import OpenAI from 'openai';
 import type { Tool } from '../base.js';
-import { toolLog, toolReport } from '../runtime.js';
+import { toolCallTrace, toolLog, toolReport, toolTrace, type ToolTrace } from '../runtime.js';
 import {
   OPENAI_ENV_FILE, noKeyMessage, openAiSummary, readOpenAiKey, readOpenAiModel, writeOpenAiCredentials,
 } from '../credentials/openai.js';
@@ -51,6 +51,14 @@ async function verify(key: string): Promise<{ ok: true } | { ok: false; reason: 
   }
 }
 
+/** Tracing never throws into the tool. `ok` is 0/1; the reason is a fixed phrase, never provider text or the key. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
+const outcome = (ok: boolean, reason?: string): void => rec((t) => {
+  t.resource('ok', ok ? 1 : 0);
+  if (!ok && reason) t.set('reason', reason);
+  t.addEval({ key: 'ok', value: 0, condition: 'equal', label: 'auth not ok' });
+});
+
 export const tool: Tool = {
   name: 'openai_auth',
   icon: '🔑',
@@ -76,25 +84,36 @@ export const tool: Tool = {
   async execute(params) {
     const text = (params.text ?? '').trim();
     if (!text) {
-      return readOpenAiKey()
+      const configured = Boolean(readOpenAiKey());
+      outcome(configured, 'no key configured');
+      return configured
         ? `${openAiSummary()}\nSwitch to it with /model openai.`
         : noKeyMessage();
     }
 
     const key = KEY_RE.exec(text)?.[0];
     if (!key) {
+      outcome(false, 'no key in text');
       return 'No OpenAI key in that text — one looks like `sk-…`. Paste the key itself.\n\n' + noKeyMessage();
     }
     const model = MODEL_RE.exec(text.replace(key, ''))?.[0] ?? readOpenAiModel();
 
     toolReport('openai: verifying the key against api.openai.com');
-    const check = await verify(key);
+    const phase = toolTrace('verify key');
+    let check: Awaited<ReturnType<typeof verify>>;
+    try {
+      check = await verify(key);
+    } finally {
+      phase.release();
+    }
     if (!check.ok) {
+      outcome(false, 'key rejected or unreachable');
       toolLog().warn('openai_auth_rejected', { reason: check.reason });
       return `openai: ${check.reason}\nNothing was saved.`;
     }
 
     const path = writeOpenAiCredentials({ key, model });
+    outcome(true);
     toolLog().info('openai_auth_saved', { model: model || '(provider default)', file: OPENAI_ENV_FILE });
     // Deliberately precise about what was proven. `models.list` authenticates the key and costs nothing,
     // but it succeeds on an account with a zero balance — measured: a freshly-issued key verified here

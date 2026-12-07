@@ -1,5 +1,9 @@
 import type { Tool } from '../base.js';
+import { toolCallTrace, type ToolTrace } from '../runtime.js';
 import { askSlack } from '../connectors/slack/loop.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 /**
  * A CONNECTOR: `execute` runs its own agentic loop against Slack's Web API, so the outer agent asks
@@ -31,6 +35,13 @@ export const tool: Tool = {
   },
   async execute(params) {
     if (!params.question) return 'Error: question required';
-    return askSlack(params.question);
+    rec((t) => {
+      t.count('httpCalls', 0);
+      t.count('httpErrors', 0);
+      t.addEval({ key: 'httpErrors', value: 0, condition: 'more', label: 'HTTP errors' });
+    });
+    const answer = await askSlack(params.question);
+    rec((t) => t.set('status', 'answered'));
+    return answer;
   },
 };

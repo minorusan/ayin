@@ -64,7 +64,7 @@ tool calls.
 | `AYIN_OLLAMA_URL` | `ollamaUrl` | `http://127.0.0.1:11434` |
 | `AYIN_OLLAMA_MODEL` | `ollamaModel` | whichever model is resident |
 | `AYIN_OLLAMA_CTX` | `ollamaCtx` | `16384` |
-| `AYIN_OLLAMA_THINK` | — | off |
+| `AYIN_OLLAMA_THINK` | — | off — ayin thinks only on the prompt, full-view and edit rounds; `1` forces every call |
 
 On 16K: measured across agent runs of 12, 24 and 33 tool calls, no prompt exceeded ~8K tokens — the
 loop bounds its own context on purpose. A bigger window is bought with VRAM that is no longer holding
@@ -75,7 +75,7 @@ layers; when 10 layers spilled to CPU the same work ran ~7× slower. Raise it on
 ayin also speaks a deliberately tiny HTTP contract, so anything can serve it:
 
 ```
-POST /api/generate   { messages, temperature?, thinking?, images? }  ->  { content }
+POST /api/generate   { messages, temperature?, think?, images? }  ->  { content, thinking? }
 GET  /api/status     ->  { ok: true, model }
 ```
 
@@ -220,6 +220,23 @@ Kill switches, when you want the behaviour gone for one run rather than tuned:
 `AYIN_QA_PORT` / `AYIN_QA_PORT_DENY` (force or exclude a port in the webview reachability probe) ·
 `AYIN_MOUSE=0` (no wheel scrolling; keyboard only).
 
+### Tracing (Langfuse / OpenTelemetry)
+
+Off by default. A trace carries prompts, file contents and command output to the backend, so keys alone
+never enable it — `AYIN_TRACE=on` or the launch flag `ayin -t` does. Each trace is tagged with the
+model that answered, so the Langfuse Traces table filters by model (Tags, or Metadata `model`).
+
+| Env var | Meaning | Default |
+|---|---|---|
+| `AYIN_TRACE` | `on` to export a trace per turn | off |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Langfuse project keys | — |
+| `LANGFUSE_BASE_URL` | Langfuse host (`https://us.cloud.langfuse.com`, or self-hosted) | `https://cloud.langfuse.com` (EU region) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | any OTLP/HTTP receiver instead (Phoenix, LangSmith, Braintrust); wins over Langfuse | — |
+| `OTEL_EXPORTER_OTLP_HEADERS` | `key=value,key2=value2` sent with each export | — |
+| `AYIN_TRACE_MAX_CHARS` | cap per span input/output | `100000` |
+
+Unsent batches wait in `~/.ayin-cli/traces/spool/` and are re-sent on the next run. See ARCHITECTURE "Tracing".
+
 ---
 
 ## 6. Diagrams and design enforcement
@@ -262,9 +279,8 @@ Configured, it is tried first and DuckDuckGo becomes the fallback. Unconfigured,
 
 The tools that need something extra, and what each absence costs:
 
-- **`diagram`, `arduino_diagram`, and `naama op=render`** — need [plantuml](https://plantuml.com) on PATH.
+- **`diagram` and `naama op=render`** — need [plantuml](https://plantuml.com) on PATH.
   Without it a design is still authored and still enforced; only the picture is missing.
-- **`arduino_db`** works offline against a shipped catalogue — nothing to install.
 - **Update check** — passive, and only ever asks a NON-public registry (`AYIN_UPDATE_REGISTRY`, or npm's
   own configured registry when that is not public npmjs). A fresh clone with neither contacts nothing.
   `AYIN_UPDATE_CHECK=0` turns it off entirely.

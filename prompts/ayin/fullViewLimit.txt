@@ -1,0 +1,1 @@
+full_view refused: you have opened {{COUNT}} full views since your last edit and the newest is still above. Make the edits it supports now with str_replace / write_file. If something specific is missing, read just that (read_file with offset/limit or around=, expand_method), not another full view.

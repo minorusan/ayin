@@ -42,6 +42,7 @@ import type {
   GenerateOptions, GenerateResult, LlmMessage, LlmProvider, ModelCatalog, ModelEntry, ProviderStatus, TokenUsage,
 } from '../provider.js';
 import { fetch as undiciFetch, Agent } from 'undici';
+import { toOllamaMessage } from '../tool-history.js';
 import { providerLog, providerConfig, providerPendingImages, providerLlmState } from './runtime.js';
 
 /** Loopback default: a neutral built-in that reveals nothing about any particular machine. */
@@ -160,10 +161,6 @@ function numCtx(): number {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_CTX;
 }
 
-function wantsThinking(): boolean {
-  return process.env.AYIN_OLLAMA_THINK === '1';
-}
-
 interface OllamaToolCall {
   function?: { name?: string; arguments?: Record<string, unknown> };
 }
@@ -278,10 +275,11 @@ export function createOllamaProvider(): LlmProvider {
       const body: Record<string, unknown> = {
         model,
         messages: messages.map((m, i) =>
-          images.length && i === messages.length - 1 ? { ...m, images } : m,
+          images.length && i === messages.length - 1 ? { ...toOllamaMessage(m), images } : toOllamaMessage(m),
         ),
         stream: false,
-        think: opts?.thinking ?? wantsThinking(),
+        // The caller decided (`llm/manager.ts#thinkFor`, which also honours AYIN_OLLAMA_THINK=1).
+        think: opts?.thinking === true,
         options: {
           temperature: opts?.temperature ?? QWEN_DEFAULTS.temperature,
           top_p: QWEN_DEFAULTS.topP,

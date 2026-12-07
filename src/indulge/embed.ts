@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { getConfigString } from '../prompts.js';
 import { llmBaseUrl } from '../connection.js';
 import { domainsOf } from './inject.js';
+import { trace } from '../trace.js';
 import type { Chunk, IndulgeStore } from './store.js';
 
 const DEFAULT_MODEL = 'nomic-embed-text';
@@ -87,8 +88,40 @@ export function embedBatchSize(): number {
  * distance in the corpus would be subtly wrong, nothing would error, and retrieval would just
  * quietly return the wrong neighbours forever.
  */
+/**
+ * Embedding work this process has done, cumulative — a caller snapshots it before and after to say what
+ * ITS retrieval cost (`inject.ts#corpusForPrompt`, the turn's `embeddings` option).
+ */
+const stats = { calls: 0, ms: 0, chars: 0, cacheHits: 0 };
+export function embedStats(): { calls: number; ms: number; chars: number; cacheHits: number; model: string } {
+  return { ...stats, model: embedModel() };
+}
+
+/** One embedding request as a trace node (kind `embedding`), counted into `stats`. */
+async function tracedEmbed<T extends number[] | number[][]>(name: string, model: string, texts: string[], fn: () => Promise<T>): Promise<T> {
+  const chars = texts.reduce((n, t) => n + t.length, 0);
+  const t = trace(name, { kind: 'embedding', attrs: { model, provider: embedProvider() } });
+  const started = Date.now();
+  try {
+    const out = await fn();
+    const first = Array.isArray(out[0]) ? out[0] as number[] : out as number[];
+    stats.calls++; stats.ms += Date.now() - started; stats.chars += chars;
+    t.release({ texts: texts.length, chars, dims: first.length });
+    return out;
+  } catch (err) {
+    stats.calls++; stats.ms += Date.now() - started;
+    t.fail(err instanceof Error ? err.message : String(err));
+    t.release({ texts: texts.length, chars }, err instanceof Error && /abort|timeout/i.test(err.name + err.message) ? 'canceled' : 'error');
+    throw err;
+  }
+}
+
 export async function embedBatch(texts: string[], model = embedModel()): Promise<number[][]> {
   if (!texts.length) return [];
+  return tracedEmbed('embed.batch', model, texts, () => embedBatchInner(texts, model));
+}
+
+async function embedBatchInner(texts: string[], model: string): Promise<number[][]> {
   if (embedProvider() !== 'openai') {
     const out: number[][] = [];
     for (const t of texts) out.push(await embedText(t, model));
@@ -166,8 +199,12 @@ const QUERY_CACHE_MAX = 64;
 export async function embedQuery(text: string, model = embedModel()): Promise<number[]> {
   const key = `${model}\u0000${text}`;
   const hit = queryCache.get(key);
-  if (hit) return hit;
-  const v = await embedText(text, model, QUERY_TIMEOUT_MS);
+  if (hit) {
+    stats.cacheHits++;
+    trace('embed.query', { kind: 'embedding', attrs: { model, cacheHit: true } }).release({ texts: 1, chars: text.length, dims: hit.length, cacheHit: 1 });
+    return hit;
+  }
+  const v = await tracedEmbed('embed.query', model, [text], () => embedText(text, model, QUERY_TIMEOUT_MS));
   if (queryCache.size >= QUERY_CACHE_MAX) queryCache.delete(queryCache.keys().next().value as string);
   queryCache.set(key, v);
   return v;

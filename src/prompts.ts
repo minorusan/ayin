@@ -166,7 +166,7 @@ export function getConfigIfSet(key: string): number | undefined {
  * A new `getConfigString('x')` anywhere means a new entry here.
  */
 export const KNOWN_CONFIG_KEYS = [
-  'llmProvider', 'llmUrl', 'ollamaCtx', 'ollamaModel', 'ollamaUrl',
+  'llmProvider', 'llmUrl', 'llmChatUrl', 'ollamaCtx', 'ollamaModel', 'ollamaUrl',
   'openAiKey', 'openAiModel', 'searxngUrl', 'updateRegistry',
   // Written by the first-run gate: the timestamp AND what was chosen. Its presence is what makes
   // onboarding happen exactly once — see preflight.ts.

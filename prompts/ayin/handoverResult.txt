@@ -1,0 +1,9 @@
+Your picture was handed to a fresh process. It changed these files:
+
+{{CHANGED}}
+
+It reports:
+
+{{REPORT}}
+
+Check the changes against the task, fix anything missing, then call finish().

@@ -15,7 +15,6 @@ import type { Tool } from './tools/base.js';
 import { ensureToolRuntime } from './tool-wiring.js';
 import { discoverTools, extraToolDirs } from './tools/loader.js';
 import { isUnityProject } from './indulge/attributors/unity.js';
-import { isArduinoProject } from './tools/arduino-explain.js';
 import { activeContextTokens, toolCallInstructions, toolMode } from './llm/manager.js';
 
 export { cancelActiveToolExecution } from './tools/lib.js';
@@ -221,7 +220,7 @@ export function getAllTools(): Tool[] {
  *
  * What stays is what a turn that reads, edits and verifies actually reaches for, plus the two the
  * operator has called load-bearing: `subagent` (how ayin does anything at depth) and `corpus_search`
- * (ayin is built for RAG). What goes is the domain furniture — Unity prefabs, Arduino, Jira, diagrams —
+ * (ayin is built for RAG). What goes is the domain furniture — Unity prefabs, Jira, diagrams —
  * which on a Python bug is ~2,370 tokens of schema describing tools the turn will never call, and the
  * search tools `bash` already subsumes (`grep` alone is 635 tokens, three times `bash`).
  *
@@ -254,7 +253,7 @@ export function isLeanTools(): boolean { return leanTools; }
  *
  * Deliberately NOT the executor's project detection, which is about how to build and test a thing and
  * costs a directory walk. This answers a much smaller question — is there an `Assets/` beside a
- * `ProjectSettings/`, is there an `.ino` — and it answers it once per process, because the working
+ * `ProjectSettings/` — and it answers it once per process, because the working
  * directory of a session does not change under it.
  */
 let kinds: Set<string> | null = null;
@@ -265,10 +264,6 @@ function projectKinds(): Set<string> {
   try {
     if (isUnityProject(root)) kinds.add('unity');
   } catch { /* an unreadable cwd is "no idea", which offers everything */ }
-  try {
-    // Shallow: this runs before the first model call of every session, in whatever cwd it was started.
-    if (isArduinoProject(root, 2)) kinds.add('arduino');
-  } catch { /* same */ }
   return kinds;
 }
 
@@ -297,6 +292,35 @@ export function modelTools(): Tool[] {
     ? offered
     : offered.filter((t) => !t.projects?.length || t.projects.some((k) => here.has(k)));
   return leanTools ? relevant.filter((t) => WORK_TOOLS.has(t.name)) : relevant;
+}
+
+/**
+ * THE SCHEMAS AS THEY ARE DECLARED TO THE RUNTIME — one shape, built in one place.
+ *
+ * `llm/manager.ts` sends this and the window budget measures it, so the two cannot drift: a schema the
+ * request carries and the budget does not count is context spent with nobody having decided to spend it.
+ */
+export function modelToolSchemas(): Array<{ name: string; description: string; parameters: Array<{ name: string; type: string; description: string; required?: boolean }> }> {
+  return modelTools().map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters.map((p) => ({ name: p.name, type: p.type, description: p.description, required: p.required })),
+  }));
+}
+
+/**
+ * What the declared schemas cost, in characters — 0 in prompt mode, where the catalogue is already
+ * inside the system message and counted with it.
+ *
+ * Native schemas ride OUTSIDE `messages`, so every size computed from message content missed them:
+ * the window budget overspent by their size, `prompt_coverage` reported headroom that was not there,
+ * and the chars-per-token calibration divided message characters by a token count that included the
+ * schemas, got ~2.1, and rejected it as implausible on every call — so the budget stayed on its
+ * pessimistic fallback for good. Measured over the local logs: 365 rejections, one calibrated session.
+ */
+export function declaredSchemaChars(): number {
+  if (toolMode() !== 'native') return 0;
+  return JSON.stringify(modelToolSchemas()).length;
 }
 
 // ── System prompt XML ───────────────────────────────────────────────

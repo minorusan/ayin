@@ -16,7 +16,7 @@ import type { Tool } from '../base.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import { readCap, resolveAgainstCwd, suggestSimilarPaths } from '../lib.js';
-import { toolLog, toolStructure } from '../runtime.js';
+import { toolCallTrace, toolLog, toolStructure, toolTrace } from '../runtime.js';
 import { locate } from '../skeleton.js';
 import { recordRead } from '../readGuard.js';
 
@@ -65,18 +65,26 @@ export const tool: Tool = {
   ],
   async execute(params) {
     const { path, method } = params;
+    const c = toolCallTrace();
+    c.addEval({ key: 'refused', value: 0, condition: 'more', label: 'method not expanded' });
+    c.addEval({ key: 'clipped', value: 0, condition: 'more', label: 'body clipped' });
+    const refuse = (reason: string): void => { c.resource('refused', 1); c.set('reason', reason); };
     if (!path?.trim() || !method?.trim()) return 'Error: path and method required';
     const abs = resolveAgainstCwd(path);
-    if (!existsSync(abs)) return `Error: path not found: ${path}.${suggestSimilarPaths(path)}`;
+    if (!existsSync(abs)) { refuse('notFound'); return `Error: path not found: ${path}.${suggestSimilarPaths(path)}`; }
     if (!toolStructure().handles(abs)) {
+      refuse('noParser');
       return `Error: no structural parser for ${path} — read it with read_file instead.`;
     }
 
     const source = readFileSync(abs, 'utf-8');
     const rows = source.split('\n');
-    const hits = locate(source, abs, method);
+    const parse = toolTrace('parse');
+    let hits: ReturnType<typeof locate>;
+    try { hits = locate(source, abs, method); } finally { parse.release({ lines: rows.length }); }
 
     if (!hits.length) {
+      refuse('notDeclared');
       const near = locate(source, abs, method.includes('.') ? method.slice(method.lastIndexOf('.') + 1) : method);
       if (near.length) {
         return `Error: ${method} is not declared in ${path}. Declared as: ${near.map((h) => `${h.type.name}.${h.member.name}`).join(', ')}.`;
@@ -113,12 +121,14 @@ export const tool: Tool = {
      * class and the test still fails, with nothing on screen to say why.
      */
     if (hits.length > 1) {
+      refuse('ambiguous');
       return `Error: "${method}" is declared ${hits.length} times in ${path} — name the class:\n`
         + hits.map((h) => `  ${h.type.name}.${h.member.name}   lines ${h.member.line ?? "?"}-${h.member.endLine ?? "?"}`).join('\n');
     }
 
     const { type, member } = hits[0];
     if (member.line === undefined || member.endLine === undefined) {
+      refuse('noRange');
       return `Error: ${type.name}.${member.name} has no recorded line range in ${path} — read the file instead.`;
     }
     /**
@@ -128,6 +138,7 @@ export const tool: Tool = {
      */
     const head = rows[member.line - 1] ?? '';
     if (member.sig && !head.includes(member.name)) {
+      refuse('stale');
       return `Error: ${path} line ${member.line} does not declare ${member.name} — it reads "${head.trim().slice(0, 80)}". `
         + `The file changed since it was parsed; read it again.`;
     }
@@ -149,6 +160,9 @@ export const tool: Tool = {
     const clipped = shownTo < to;
     const body = rows.slice(from - 1, shownTo);
     recordRead(abs, [from, shownTo], rows.length);
+    c.resource('lines', shownTo - from + 1);
+    c.resource('bodyLines', to - from + 1);
+    c.resource('clipped', clipped ? 1 : 0);
     toolLog().info('expand_method', {
       path: relative(process.cwd(), abs) || path,
       member: `${type.name}.${member.name}`,

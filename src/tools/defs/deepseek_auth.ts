@@ -1,6 +1,6 @@
 import OpenAI from 'openai';
 import type { Tool } from '../base.js';
-import { toolLog, toolReport } from '../runtime.js';
+import { toolCallTrace, toolLog, toolReport, toolTrace, type ToolTrace } from '../runtime.js';
 import { readVendorKey, readVendorModel, vendorEnvFile, writeVendorCredentials } from '../credentials/compat.js';
 import { vendor } from '../../llm/vendors.js';
 
@@ -99,6 +99,14 @@ function setupMessage(): string {
     + `ayin stores it in ${vendorEnvFile(DS.id)} (0600). Then switch with /model ${DS.id}.`;
 }
 
+/** Tracing never throws into the tool. `ok` is 0/1; the reason is a fixed phrase, never provider text or the key. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
+const outcome = (ok: boolean, reason?: string): void => rec((t) => {
+  t.resource('ok', ok ? 1 : 0);
+  if (!ok && reason) t.set('reason', reason);
+  t.addEval({ key: 'ok', value: 0, condition: 'equal', label: 'auth not ok' });
+});
+
 export const tool: Tool = {
   name: 'deepseek_auth',
   icon: '🔑',
@@ -119,26 +127,37 @@ export const tool: Tool = {
   async execute(params) {
     const text = (params.text ?? '').trim();
     if (!text) {
-      return readVendorKey(DS.id, DS.envKey)
+      const configured = Boolean(readVendorKey(DS.id, DS.envKey));
+      outcome(configured, 'no key configured');
+      return configured
         ? `${summary()}\nSwitch to it with /model ${DS.id}.`
         : setupMessage();
     }
 
     const key = KEY_RE.exec(text)?.[0];
     if (!key) {
+      outcome(false, 'no key in text');
       return `No ${DS.label} key in that text — one looks like \`sk-…\`. Paste the key itself.\n\n${setupMessage()}`;
     }
     const model = MODEL_RE.exec(text.replace(key, ''))?.[0] ?? readVendorModel(DS.id, DS.envModel);
 
     toolReport(`deepseek: verifying the key against ${DS.baseURL}`);
-    const check = await verify(key);
+    const phase = toolTrace('verify key');
+    let check: Awaited<ReturnType<typeof verify>>;
+    try {
+      check = await verify(key);
+    } finally {
+      phase.release();
+    }
     if (!check.ok) {
+      outcome(false, 'key rejected or unreachable');
       toolLog().warn('deepseek_auth_rejected', { reason: check.reason });
       return `deepseek: ${check.reason}\nNothing was saved.`;
     }
 
     const path = writeVendorCredentials(DS.id, DS.label, DS.envKey, DS.envModel, { key, model });
     const credit = await balance(key);
+    outcome(true);
     toolLog().info('deepseek_auth_saved', { model: model || '(provider default)', file: path });
     // Precise about what was proven, the same caveat `/openai` learned: `models.list` authenticates
     // the key and costs nothing, but it succeeds on an account with no balance. Claiming more than was

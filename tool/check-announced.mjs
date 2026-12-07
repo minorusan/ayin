@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DIST = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
-const { endsDangling, endsOnPromise, promisesTheReportItself, reportsRatherThanPromises, announcedWithoutActing, worthAsking, saysNotFinished } = await import(`file://${join(DIST, 'announced.js')}`);
+const { endsDangling, endsOnPromise, promisesTheReportItself, reportsRatherThanPromises, announcedWithoutActing, announcesNextAction, worthAsking, saysNotFinished } = await import(`file://${join(DIST, 'announced.js')}`);
 
 let fails = 0;
 const ok = (cond, label, extra = '') => {
@@ -204,6 +204,68 @@ console.log("\n— unfinished endings, at any length —");
   ok(endsDangling("Plan below.\n\n## Step 1"), "a reply ending on a markdown heading dangles");
   ok(!endsDangling("Wrote dream.ts and wired it in.\n\n**Typecheck passes.**"), "a bold SENTENCE is a conclusion, not a title");
   ok(!endsDangling("**Fix 1: drop the heading**"), "a one-line reply is not judged by its shape");
+}
+
+console.log('\n— necessity is a promise too: "I need to …" and then the turn ended —');
+{
+  // The reported miss. On an answering turn (every unclassified turn) a reply after tool calls is kept
+  // when `reportsRatherThanPromises` says so — and it said so for every one of these, ending the turn.
+  for (const t of [
+    'I read the router. I need to check how the guards are registered.',
+    'Now I need to look at the migration before changing anything.',
+    'Good, that compiles. I have to verify the caller as well.',
+    'The test still fails. We need to update the fixture.',
+    "OK. I’ll check the config next.",
+    "That's the shape of it. Let's look at the handler.",
+    'I should check whether the cache is invalidated.',
+    "I'm about to run the suite.",
+    'Понял. Мне нужно проверить конфиг.',
+    'Надо сначала посмотреть на роутер.',
+    // Verbatim from one real session, where each ended the turn and the operator had to type "Go on".
+    'Now I need to fix the stale test file — it references `MyApp` which no longer exists.',
+    'The test fails because `GoRouter` is async — the first frame renders nothing. I need to add a pump delay after `pumpWidget`.',
+    'I need to see the top of `main.dart` to find the settings button text.',
+    'I need to add the `flutter/material.dart` import to the test file since `Icons.settings` requires it.',
+  ]) {
+    ok(!reportsRatherThanPromises(t), `kept going, not accepted as the answer: ${JSON.stringify(t.slice(0, 50))}`);
+    ok(idle(t), `  → and nudged when nothing ran: ${JSON.stringify(t.slice(0, 40))}`);
+  }
+
+  // What must NOT fire: questions to the operator, requests for input, and prose that merely uses the words.
+  for (const t of [
+    'Do I need to restart the server for this to apply?',
+    'I need to know which environment you are deploying to.',
+    'I should note that the second handler is never registered at boot.',
+    'I must say the existing tests cover this well.',
+    'The leak is at src/pool.ts:88 — the handle is never released. I need to stress that it only happens under load.',
+    'The cache is invalidated on every write, so the stale read cannot come from there.',
+  ]) ok(reportsRatherThanPromises(t), `still an answer: ${JSON.stringify(t.slice(0, 52))}`);
+
+  // An anchor BEFORE the necessity means it delivered first, same rule as for "I will".
+  ok(reportsRatherThanPromises('The bug is at src/queue.ts:31 — the lock is released twice. I need to write a test for it next.'),
+    'a finding followed by "I need to …" is a finding with a note');
+}
+
+// ── an edit request is a build turn even when triage did not run (agent/turn-kind.ts) ──
+// Measured on one bug-fix task: five of six turns ended on "… `Keys.cs` … Let me do the edits now."
+// because the turn was judged a question and the anchor before the promise read as a finding.
+{
+  const K = await import(`file://${join(DIST, 'agent', 'turn-kind.js')}`);
+  K.resetTurnKindForTests();
+  for (const [input, want] of [
+    ['Perform the analysis and update Parser.cs as the ticket suggests, if necessary.', 'build'],
+    ['Okay. Perform the check and fix if needed.', 'build'],
+    ['Go on', 'build'],
+    ['Okay, please add those fixes', 'build'],
+    ['Okay, do the edits', 'build'],
+    ['How does the parser handle escapes?', null],
+    ['Explain why the row is missing', null],
+    ['What would you change to add a new case?', null],
+    ['Go on', null],
+    ['Read the ticket and summarise it', null],
+  ]) ok(K.guessTurnKind(input) === want, `turn kind ${want ?? 'answer'}: ${JSON.stringify(input.slice(0, 50))}`);
+  ok(announcesNextAction('I have all the context I need. Let me make the remaining edits now.'),
+    'a bare "let me make the edits now" is a promise — on a build turn it is answered, even before any tool ran');
 }
 
 console.log(fails ? `\nannounced check: ${fails} FAILED` : '\nannounced check: all passed');

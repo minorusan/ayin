@@ -11,11 +11,15 @@
  * can be answered at all rather than just "X is failing 400 times".
  */
 
-import { toolLlm, toolLog, toolPrompts, toolReport } from '../../runtime.js';
+import { toolCallTrace, toolLlm, toolLog, toolPrompts, toolReport, type ToolTrace } from '../../runtime.js';
 import { latestEvent, unresolvedIssues, type SentryIssue } from './client.js';
 import { credentialSummary, readCredentials } from './credentials.js';
 
 const MAX_ROUNDS = 5;
+
+/** Tracing never throws into the connector. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
+
 
 /**
  * Issues whose stacktrace one question may need. Two covers "why is X failing" and "how do X and Y
@@ -56,6 +60,7 @@ export async function askSentry(question: string): Promise<string> {
   }
 
   const list = issues.map(fmtLine).join('\n');
+  rec((t) => t.resource('items', issues.length));
   const observations: string[] = [];
   const opened = new Set<string>();
   /**
@@ -70,6 +75,7 @@ export async function askSentry(question: string): Promise<string> {
   let stalled = false;
 
   for (let round = 1; round <= MAX_ROUNDS; round++) {
+    rec((t) => t.resource('innerRounds', round));
     /**
      * THE LAST ROUND IS ANSWER-ONLY, and mechanically so.
      *
