@@ -4,7 +4,8 @@
  * new one), passed to the modules that the turn was split into.
  */
 
-import { renderToolResult } from '../llm/manager.js';
+import type { RequestKind } from '../plan/index.js';
+import { renderToolResult, type ThinkReason } from '../llm/manager.js';
 import { HEADLESS } from '../ui.js';
 import { log } from '../log.js';
 import { LOST_ACCOUNT_REQUEST, restartExhausted } from '../lost.js';
@@ -59,6 +60,8 @@ export function newTurnState() {
     adoptionNudges: 0,
     /** Rounds discarded in a row for running no tool while working. Reset by any tool call. */
     workingRetries: 0,
+    /** Replies in a row with no tool call; the number the no-call note states. Reset by any call. */
+    noCallReplies: 0,
     /**
      * The last reply thrown away for carrying no tool call — kept because on a question it is the answer.
      *
@@ -75,6 +78,14 @@ export function newTurnState() {
     /** Set between asking for the picture and receiving it, so the next reply is read as the brief. */
     awaitingPicture: false,
     fullViewServed: false,
+    /**
+     * The NEXT model call thinks, and why — set by what just happened, consumed by that one call. A turn
+     * opens with the operator's prompt, so the first round thinks; after that only a round that reads a
+     * full view or a FAILED edit's result does. Every other round (grep, read, tool follow-ups) does not.
+     */
+    thinkNext: 'user-prompt' as ThinkReason | null,
+    /** `full_view` calls served since the last landed edit — capped at FULL_VIEWS_PER_EDIT (admit.ts). */
+    fullViewsSinceEdit: 0,
     verifyAsked: false,
     verifyTurns: 0,
     sheetIds: [] as string[],
@@ -83,6 +94,8 @@ export function newTurnState() {
     unwrittenClaimNudges: 0,
     /** "I'll rewrite that now." — announced, never acted. One nudge; see src/announced.ts. */
     announcedNudges: 0,
+    /** What the operator's message asks for when triage did not say — see `turn-kind.ts`. */
+    kindGuess: null as RequestKind | null,
     /** A hand-run `flutter create` for a new app, redirected to `scaffold` once. See src/new-project-guard.ts. */
     scaffoldRedirects: 0,
     /** "Let me write the report." — answered once, then let through. See the discard branch below. */
@@ -160,3 +173,6 @@ export const PASS_ROUNDS_WHEN_UNBOUNDED = 12;
 
 /** Enough to read a real fix; past this it is the re-send the review exists to avoid. */
 export const DIFF_REVIEW_MAX_CHARS = 6000;
+
+/** `full_view` calls allowed between two landed edits; the next is refused (admit.ts). */
+export const FULL_VIEWS_PER_EDIT = 2;

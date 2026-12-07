@@ -1,7 +1,11 @@
 import type { Tool } from '../base.js';
+import { toolCallTrace, type ToolTrace } from '../runtime.js';
 import { issueDetail } from '../connectors/jira/client.js';
 import { fmtDetail } from '../connectors/jira/format.js';
 import { readCredentials } from '../connectors/jira/credentials.js';
+
+/** Tracing never throws into the tool. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 /** What Jira itself accepts as a key: a project prefix, a dash, a number. */
 const KEY = /^[A-Za-z][A-Za-z0-9_]*-\d+$/;
@@ -39,15 +43,25 @@ export const tool: Tool = {
     const key = String(params.key ?? '').trim().toUpperCase();
     if (!key) return 'Error: key required, e.g. PROJ-1234';
     if (!KEY.test(key)) {
+      rec((t) => { t.resource('refused', 1); t.set('reason', 'not a ticket key'); });
       return /^\d+$/.test(key)
         ? `Error: ${key} is a number, not a ticket key — include the project prefix (PROJ-${key}). `
           + 'The same number exists in every project, so there is nothing to guess from.'
         : `Error: ${key} is not a ticket key. Expected PROJ-1234.`;
     }
+    if (!readCredentials()) rec((t) => { t.resource('refused', 1); t.set('reason', 'not configured'); });
     if (!readCredentials()) return 'Error: Jira is not configured — the operator runs /jira-auth once, then this works.';
+    rec((t) => {
+      t.count('httpCalls', 0);
+      t.count('httpErrors', 0);
+      t.addEval({ key: 'httpErrors', value: 0, condition: 'more', label: 'HTTP errors' });
+    });
     try {
-      return fmtDetail(await issueDetail(key));
+      const text = fmtDetail(await issueDetail(key));
+      rec((t) => { t.resource('items', 1); t.set('status', 'read'); });
+      return text;
     } catch (err) {
+      rec((t) => t.set('status', 'error'));
       return `jira: could not read ${key} — ${err instanceof Error ? err.message : String(err)}`;
     }
   },

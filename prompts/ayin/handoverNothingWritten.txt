@@ -1,0 +1,5 @@
+Your picture was handed to a fresh process and NOTHING was written to disk. It reports:
+
+{{REPORT}}
+
+If your picture named changes, make them now with str_replace / write_file — you already have everything you need, so do not re-read files first. If it named none, call finish() with the answer.

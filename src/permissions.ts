@@ -20,6 +20,7 @@ import { showDialog, type DialogOption } from './dialog.js';
 import { log } from './log.js';
 import { HEADLESS } from './ui.js';
 import { isFullMode } from './full-mode.js';
+import { newBranchCreations } from './tools/git/branch.js';
 
 /**
  * Skip the confirmation prompts for this SESSION.
@@ -161,8 +162,18 @@ export async function checkPermission(
 
   // FIRST, before every other rule — a whitelist, a skip flag or headless mode must not be able to
   // wave these through. This is the one check that no configuration can turn off.
-  const danger = dangerousShellOp(primaryValue);
+  //
+  // ONLY A SHELL COMMAND IS A GIT OPERATION. Every other tool's first parameter is prose or a path, and
+  // scanning it denied a `finish` whose summary REPORTED that a checkout had been refused.
+  const danger = dangerousShellOp(tool === 'bash' ? primaryValue : '');
   if (danger) {
+    // Creating a NEW branch discards nothing and fails if the name is taken, so with nobody watching it
+    // is allowed; the bash tool then points it at `<remote>/<name>`, not at its base. Interactively it
+    // is still asked. Only the exact creation shapes count — see `tools/git/branch.ts`.
+    if (deniedWithoutAsking() && newBranchCreations(primaryValue)) {
+      log('INFO', 'permission_new_branch_allowed_unattended', { tool, param: primaryValue.slice(0, 200) });
+      return 'allow';
+    }
     // Nobody is watching a headless run, and there is no popup to show. The only safe answer to
     // "may I push?" with no human present is no.
     if (deniedWithoutAsking()) {

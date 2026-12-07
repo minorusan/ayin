@@ -850,6 +850,9 @@ what hijacks a terminal's own selection. Scroll with **PgUp/PgDn** or **Shift+�
 have the wheel, `/set mouse on` (or `AYIN_MOUSE=1`) turns on wheel events only; nothing becomes
 clickable, and Shift+drag then selects in terminals that implement the bypass.
 
+**Colours.** ayin paints at 256 colours on Windows and wherever `COLORTERM` or a `*256color` `TERM` says
+the terminal can; `AYIN_COLORS=8|16|256` forces a depth if diff bands look wrong.
+
 **Tracing.** `ayin -t` (or `AYIN_TRACE=on`) sends each turn as an OpenTelemetry trace — model calls with prompt,
 reply and tokens, tool calls with arguments and output — to Langfuse (set `LANGFUSE_PUBLIC_KEY` and
 `LANGFUSE_SECRET_KEY`) or any OTLP receiver (`OTEL_EXPORTER_OTLP_ENDPOINT`). Off by default: a trace

@@ -185,17 +185,28 @@ export function flushLogs(): void {
 
 process.on('exit', flushLogs);
 
+/**
+ * Who is asking, read at the moment `log()` is called — the fan-out runs later, off the caller's async
+ * context, so it could not know. `trace.ts` installs one returning the current trace id; the entry
+ * then carries `span`, and the trace file files it under that node. Must be synchronous and cheap.
+ */
+let stamp: ((level: LogLevel, event: string) => string | undefined) | null = null;
+export function setLogStamp(fn: ((level: LogLevel, event: string) => string | undefined) | null): void { stamp = fn; }
+
 export function log(level: LogLevel, event: string, data?: Record<string, unknown>): void {
   if (pending.length >= MAX_PENDING) {
     pending.shift();
     dropped++;
   }
+  let span: string | undefined;
+  try { span = stamp?.(level, event); } catch { span = undefined; }
   pending.push({
     t: Date.now() - startTime,
     ts: new Date().toISOString(),
     level,
     event,
     ...data,
+    ...(span ? { span } : {}),
   });
   scheduleFlush();
 }

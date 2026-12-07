@@ -29,8 +29,10 @@ import { addMessage, setAgentState } from './ui.js';
 import { resetSkepticRun } from './skeptic-pass.js';
 import { resetLost } from './lost.js';
 import { getSessionId } from './session-store.js';
-import { flushTraces, inSpan } from './trace.js';
+import { flushTraces, inSpan, setSessionAttr } from './trace.js';
 import { st } from './agent/state.js';
+// Registers the guard table with the trace (side effect): see agent/guards.ts.
+import './agent/guards.js';
 import { beginRunAttribution } from './agent/tree.js';
 import { runAgentTurn } from './agent/turn.js';
 
@@ -63,6 +65,7 @@ export async function runAgent(userInput: string): Promise<void> {
     await inSpan('agent', 'agent-turn', async (span) => {
       span.input(userInput);
       span.set('session.id', getSessionId() ?? undefined);
+      setSessionAttr('sessionId', getSessionId());
       await runAgentTurn(userInput);
     });
   } finally {
@@ -91,3 +94,4 @@ export async function runAgent(userInput: string): Promise<void> {
     await flushTraces(3_000).catch(() => {});
   }
 }
+export { resumeInterruptedTurn } from './agent/journal.js';

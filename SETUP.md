@@ -64,7 +64,7 @@ tool calls.
 | `AYIN_OLLAMA_URL` | `ollamaUrl` | `http://127.0.0.1:11434` |
 | `AYIN_OLLAMA_MODEL` | `ollamaModel` | whichever model is resident |
 | `AYIN_OLLAMA_CTX` | `ollamaCtx` | `16384` |
-| `AYIN_OLLAMA_THINK` | — | off |
+| `AYIN_OLLAMA_THINK` | — | off — ayin thinks only on the prompt, full-view and edit rounds; `1` forces every call |
 
 On 16K: measured across agent runs of 12, 24 and 33 tool calls, no prompt exceeded ~8K tokens — the
 loop bounds its own context on purpose. A bigger window is bought with VRAM that is no longer holding
@@ -75,7 +75,7 @@ layers; when 10 layers spilled to CPU the same work ran ~7× slower. Raise it on
 ayin also speaks a deliberately tiny HTTP contract, so anything can serve it:
 
 ```
-POST /api/generate   { messages, temperature?, thinking?, images? }  ->  { content }
+POST /api/generate   { messages, temperature?, think?, images? }  ->  { content, thinking? }
 GET  /api/status     ->  { ok: true, model }
 ```
 

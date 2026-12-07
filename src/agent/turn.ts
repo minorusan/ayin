@@ -2,7 +2,9 @@
  * One turn of the agent loop.
  */
 
-import { execSync } from 'node:child_process';
+import { trace, type Trace } from '../trace.js';
+import { pendingCorpusStats } from '../indulge/inject.js';
+import { execSync, execFileSync } from 'node:child_process';
 import { llmChat, parseToolCalls, replyTruncated, unexecutedCallText, renderToolResult, activeModelId } from '../llm/manager.js';
 import { getAllTools } from '../tools.js';
 import { pushMessage } from '../summary.js';
@@ -12,7 +14,7 @@ import { hasClearPicture, PICTURE_REQUEST, briefIsUsable } from '../clear-pictur
 // >= 1 `subagent` is not registered at all — so a handover there would ask for a process that cannot
 // exist, and the recursion rule would be enforced by a failure instead of by a check.
 import { subagentsAllowed } from '../subagents.js';
-import { addMessage, setAgentStatus, setStatus, showAlert } from '../ui.js';
+import { addMessage, setAgentStatus, setStatus, showAlert, HEADLESS } from '../ui.js';
 import { log } from '../log.js';
 import { parseIds, renderFullView } from '../tools/defs/full_view.js';
 import { resetFileViews } from '../file-view.js';
@@ -25,13 +27,14 @@ import { recordPrompt } from '../session-record.js';
 // transcript.ts for why both exist. Every call here is a no-op unless /transcribe is on.
 import { transcribePrompt, transcribeResponse } from '../transcript.js';
 import { getPrompt } from '../prompts.js';
+import { beginTurnJournal, endTurnJournal, saveTurnProgress } from './journal.js';
 import { prewarmSubagents, resetSubagents } from '../subagents.js';
 import { resetRuns } from '../runs.js';
 import { notePostmortemContext } from '../postmortem.js';
 import { qaBeginTurn } from '../qa/index.js';
 import { loadTools } from '../tools.js';
 import { clearActivity } from '../activity.js';
-import { planContextBlock, resolvePlanApproval, runPlan } from '../plan/index.js';
+import { planContextBlock, resolvePlanApproval, runPlan, turnRequestKind } from '../plan/index.js';
 import { setLlmPurpose } from '../timing.js';
 import { st, conversationWindow } from './state.js';
 import { installRunTicker, drainQueuedMessages, handleInterrupt } from './control.js';
@@ -44,12 +47,29 @@ import { handleTextReply } from './reply.js';
 import { extractCTA, detectProjectExpertise, getMaxRounds, triggerSync, runResearch } from './task.js';
 import { treeChangedFiles } from './tree.js';
 import { newTurnState, askForLastWord } from './turn-state.js';
+import { guessTurnKind } from './turn-kind.js';
 import { pushToWindow } from './window.js';
 
 
 
 
 export async function runAgentTurn(rawInput: string): Promise<void> {
+  // The journal is removed on EVERY exit the process survives; only a kill leaves it behind, and that
+  // is exactly the turn a restart should pick up. See `journal.ts`.
+  try {
+    await runTurn(rawInput);
+  } finally {
+    // A round left by return/break is closed here; the loop closes the ones it moves past.
+    openRound?.release();
+    openRound = null;
+    endTurnJournal();
+  }
+}
+
+/** The round in progress, as a trace node (`trace.ts`): model and tool calls of the round nest under it. */
+let openRound: Trace | null = null;
+
+async function runTurn(rawInput: string): Promise<void> {
   /**
    * A PLAN WAITING FOR AN ANSWER IS ANSWERED FIRST, BEFORE THE TURN EXISTS.
    *
@@ -66,6 +86,8 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
   // question has been asked back and the next message answers it.
   if (gate.stop) return;
   const turn = newTurnState();
+  turn.kindGuess = guessTurnKind(userInput);
+  log('INFO', 'turn_kind', { triage: turnRequestKind() ?? 'none', guess: turn.kindGuess ?? 'none' });
 
   resetCallLedger();
   resetFileViews();
@@ -112,7 +134,12 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
   notePostmortemContext({ goal: userInput.replace(/\s+/g, ' ').slice(0, 300) });
   recordPrompt(userInput); // consolidated per-session record (prompts + tools + answers)
   transcribePrompt(userInput); // full transcript (no-op unless /transcribe)
-  pushToWindow('user', userInput);
+  // A turn restored from its journal already holds this request and everything done for it: asking
+  // again would put the question after its own answers.
+  const continuing = st.resumedGoal !== '' && st.resumedGoal === userInput && conversationWindow.length > 0;
+  st.resumedGoal = '';
+  if (!continuing) pushToWindow('user', userInput);
+  beginTurnJournal(userInput);
   pushMessage('user', userInput);
   st.interrupted = false;
   st.immediateCancel = false;
@@ -167,7 +194,10 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
   // from the cap — it is a fixed, bounded extension that exists only after the model has said it is done.
   roundLoop: for (turn.round = 0; turn.round < maxRounds || inSkepticPass(); turn.round++) {
     const round = turn.round;
-    drainQueuedMessages();
+    openRound?.release();
+    openRound = trace('round', { attrs: { round } });
+    openRound.enter();
+    if (drainQueuedMessages() > 0) turn.thinkNext = 'user-prompt';
 
     if (st.interrupted) {
       await handleInterrupt(userInput, round);
@@ -176,6 +206,7 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
 
     // Judge-based progression — replaces self-reflection checkpoints
 
+    saveTurnProgress(round);
     const messages = buildMessages(round, maxRounds);
     setAgentStatus(round === 0 ? 'Thinking...' : `Thinking... (round ${round + 1})`);
     /**
@@ -247,7 +278,22 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
       // while ayin had been "generating" for 10m38s. Nothing was slow. Nothing was running.
       // Named, not wrapped: llmChat times itself now, so wrapping here would count the round twice.
       setLlmPurpose(`round ${round + 1} · ${activeModelId() || 'model'}`);
-      response = await llmChat(messages);
+      /**
+       * HEADLESS, A ROUND IS A CALL. Nobody reads prose there and only `finish` ends the turn, so the
+       * runtime is asked to decode a tool call and nothing else — which makes "is this prose an
+       * answer?" a question that cannot come up. Not on the rounds where the harness has just ASKED for
+       * prose (the last word, the verification account, the diagnosis brief), nor on the verify turn
+       * and its continuation, where ids in plain text are a valid reply. A provider that cannot
+       * enforce it ignores the request, and the no-call note still covers what comes back.
+       */
+      const wantsProse = turn.lostAccountAsked || st.verificationExhausted || turn.awaitingPicture
+        || turn.verifyAsked || turn.continuingReply;
+      // Thinks only when this round earned it (`turn.thinkNext`); consumed here, so the next round is
+      // routine again unless something sets it.
+      const think = turn.thinkNext ?? undefined;
+      turn.thinkNext = null;
+      if (think) openRound?.set('think', think);
+      response = await llmChat(messages, { requireToolCall: HEADLESS && !wantsProse, embeddings: pendingCorpusStats(), ...(think ? { think } : {}) });
     } catch (err) {
       setAgentStatus('');
       if (st.nudgeForQueuedMessage) {
@@ -352,6 +398,7 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
         pushToWindow('user', getPrompt('fullView', { TASK: st.currentGoal, RESULTS: sheet }));
         conversationWindow[conversationWindow.length - 1].pinned = true;
         turn.fullViewServed = true;
+        turn.thinkNext = 'full-view';
         continue;
       }
       if (!hasToolCalls && (parsed.text ?? '').trim()) {
@@ -365,7 +412,7 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
       }
       log('INFO', 'verify_turn_declined', { round: String(round), hadToolCalls: String(hasToolCalls) });
     }
-    if (hasToolCalls) { turn.consecutiveText = 0; turn.workingRetries = 0; }
+    if (hasToolCalls) { turn.consecutiveText = 0; turn.workingRetries = 0; turn.noCallReplies = 0; }
 
     const repliesToPicture = turn.fullViewServed;
     turn.fullViewServed = false;
@@ -399,16 +446,18 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
         // picture is not always an edit: it can be a finished answer — wrong branch, works as designed,
         // the caller's own bug. Told it may be either, a fresh process implements the first and audits
         // the second, and neither case needs the parent to have classified it correctly first.
-        const res = await runSubagent(
-          `You are about to implement a decision per this contract. It may be the case that it is not a `
-          + `direct implementation request but a verbatim solution answer — a conclusion rather than a `
-          + `task. In that case do not invent work: perform a sceptic run, confirm or refute it against `
-          + `the code, and report what you found.\n\n${brief}`,
-          { cwd: process.cwd() },
-        );
-        pushToWindow('user', renderToolResult(
-          `Your picture was handed to a fresh process to implement or to audit. It reports:\n\n${res.report}\n\n`
-          + `Check what actually changed on disk, then call finish().`));
+        //
+        // MEASURED: told a brief "may be a verbatim solution answer", a child handed "the four edits have
+        // not been written yet" called it a finished answer, audited it, wrote nothing (251 s), and the
+        // parent then spent 14 rounds re-reading before editing. Planned changes are now the task, said
+        // so first; and the parent is told what the child actually WROTE, from git, not from its prose.
+        const before = workingTreeState();
+        const res = await runSubagent(getPrompt('handoverImplement', { BRIEF: brief }), { cwd: process.cwd() });
+        const changed = changedSince(before);
+        log('INFO', 'picture_handover_done', { changed: String(changed.length), ok: String(res.ok), ms: String(res.ms) });
+        pushToWindow('user', renderToolResult(changed.length
+          ? getPrompt('handoverResult', { CHANGED: changed.join('\n'), REPORT: res.report })
+          : getPrompt('handoverNothingWritten', { REPORT: res.report })));
         continue;
       }
       // Nothing worth passing on. Let the turn carry on rather than spend a child on two words.
@@ -473,6 +522,10 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
     // The RAW model text, before any parsing strips the tool-call markup — this is the thing you need
     // when the question is "why did it call that", and it is the first thing every other record drops.
     transcribeResponse(round, activeModelId(), response, parsed.toolCalls.length);
+    // What the reply turned into, on the round: calls parsed, and whether it was one at all.
+    openRound?.resource('toolCalls', parsed.toolCalls.length);
+    openRound?.resource('replyChars', response.length);
+    openRound?.set('reply', parsed.toolCalls.length ? parsed.toolCalls.map((c) => c.name).join(',') : 'prose');
     /**
      * THE ACCOUNT IS WHATEVER COMES BACK NEXT — prose or not.
      *
@@ -546,4 +599,25 @@ export async function runAgentTurn(rawInput: string): Promise<void> {
   const relaunch = await afterLoop(turn, userInput, maxRounds);
   // A headless clap restarts IN PLACE: same process, a fresh turn, the report as its prompt.
   if (relaunch !== null) await runAgentTurn(relaunch);
+}
+
+/**
+ * What the working tree holds, file → content hash, for the dirty and untracked files only — so a
+ * handover can say what the child WROTE rather than trust what it says it wrote. Null outside git.
+ */
+function workingTreeState(): Map<string, string> | null {
+  const git = (...a: string[]): string => execFileSync('git', a, { cwd: process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 });
+  try {
+    const files = git('status', '--porcelain', '-z').split(String.fromCharCode(0)).filter(Boolean).map((l) => l.slice(3)).filter((f) => !f.endsWith('/'));
+    const state = new Map<string, string>();
+    for (const f of files) { try { state.set(f, git('hash-object', '--', f).trim()); } catch { state.set(f, 'gone'); } }
+    return state;
+  } catch { return null; }
+}
+
+/** Files whose content differs from `before`. Outside git the answer is unknown — say so, never "none". */
+function changedSince(before: Map<string, string> | null): string[] {
+  const after = workingTreeState();
+  if (!before || !after) return ['(not a git repository: check the files on disk)'];
+  return [...after].filter(([f, h]) => before.get(f) !== h).map(([f]) => f);
 }

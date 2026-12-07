@@ -22,10 +22,13 @@
  * wrong verb. `open KEY` / `answer <text>` costs nothing to emit and cannot be half-parsed.
  */
 
-import { toolLlm, toolLog, toolPrompts, toolReport } from '../../runtime.js';
+import { toolCallTrace, toolLlm, toolLog, toolPrompts, toolReport, type ToolTrace } from '../../runtime.js';
 import { currentSprintIssues, issueDetail, whoAmI, type JiraIssue } from './client.js';
 import { fmtDetail, fmtLine } from './format.js';
 import { credentialSummary, daysUntilExpiry, readCredentials } from './credentials.js';
+
+/** Tracing never throws into the connector. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
 
 /** Rounds of read-then-think. Each is one LLM call; the list alone answers most questions in round 1. */
 const MAX_ROUNDS = 5;
@@ -107,6 +110,7 @@ export async function askJira(question: string): Promise<string> {
   const sprintList = issues.length
     ? issues.map(fmtLine).join('\n')
     : (boardNote || `(nothing assigned to ${me.name} in the active sprint${scope ? ` — ${scope}` : ''})`);
+  rec((t) => t.resource('items', issues.length));
   toolReport(`jira: ${issues.length} ticket(s) in ${scope || 'no readable sprint'}${opened.size ? `, ${opened.size} ticket(s) read` : ''} → answering`);
 
   // A BARE NUMBER still needs the board, and only the board: "solve 13804" names a ticket but not a
@@ -134,6 +138,7 @@ export async function askJira(question: string): Promise<string> {
   let stalled = false;
 
   for (let round = 1; round <= MAX_ROUNDS; round++) {
+    rec((t) => t.resource('innerRounds', round));
     // The last round is ANSWER-ONLY, enforced here and not merely asked for in the prompt. Measured on
     // the sentry connector, which shares this shape: told to open a ticket and explain it, the model
     // opened one and then kept opening, and the operator got "could not settle" from a loop that was

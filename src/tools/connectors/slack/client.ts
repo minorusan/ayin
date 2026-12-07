@@ -15,6 +15,7 @@
  * entities are never handed to a model or printed to an operator raw — see `readable()`.
  */
 
+import { toolCallTrace, type ToolTrace } from '../../runtime.js';
 import { readCredentials, type SlackCredentials } from './credentials.js';
 
 const API = 'https://slack.com/api';
@@ -74,7 +75,21 @@ function credentials(): SlackCredentials {
  * One authenticated GET, allowlisted, no body. Every non-2xx-with-`ok:true` outcome throws a
  * `SlackError` carrying Slack's own diagnosis rather than a generic HTTP status.
  */
-async function apiGet(method: string, params: Record<string, unknown>): Promise<SlackResult> {
+/** Every HTTP request counts on the tool call's node; tracing never throws into the client. */
+function httpCounted<T>(run: () => Promise<T>): Promise<T> {
+  let t: ToolTrace | undefined;
+  try { t = toolCallTrace(); t.count('httpCalls'); } catch { /* ignore */ }
+  return run().catch((err) => {
+    try { t?.count('httpErrors'); } catch { /* ignore */ }
+    throw err;
+  });
+}
+
+function apiGet(method: string, params: Record<string, unknown>): Promise<SlackResult> {
+  return httpCounted(() => apiGetRaw(method, params));
+}
+
+async function apiGetRaw(method: string, params: Record<string, unknown>): Promise<SlackResult> {
   if (!ALLOWED.has(method)) {
     throw new SlackError(`"${method}" is not available — this connector is READ-ONLY. Allowed: ${[...ALLOWED].join(', ')}`);
   }

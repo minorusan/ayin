@@ -1,0 +1,2 @@
+No tool call was made, so nothing ran — attempt {{ATTEMPT}} in a row. {{STATE}}
+Make the next tool call now. If the work is done, call the finish tool with a summary; if you are stopping without a fix, call it and set cause.

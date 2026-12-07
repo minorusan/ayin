@@ -116,6 +116,40 @@ ok(await P.checkPermission('bash', { command: 'git checkout main' }) === 'deny',
 ok(await P.checkPermission('bash', { command: 'git status' }) === 'allow',
   'a harmless git command is untouched — this gate is narrow on purpose');
 
+// Creating a NEW branch discards nothing, so unattended it is allowed — and only that exact shape.
+for (const c of [
+  'git checkout -b fix/TICKET-1', 'git switch -c fix/TICKET-1 origin/dev', 'git checkout -b x && git branch --show-current',
+  'git -C /repo checkout -b x', 'cd /repo && git checkout -b x origin/release/v1',
+]) ok(await P.checkPermission('bash', { command: c }) === 'allow', `unattended: new branch allowed: ${JSON.stringify(c)}`);
+for (const c of [
+  'git checkout -B x', 'git checkout -b x -- src/a.ts', 'git checkout -b x && git push', 'git checkout -f -b x',
+  'git checkout -b x && git checkout main', 'git checkout --orphan x',
+]) ok(await P.checkPermission('bash', { command: c }) === 'deny', `unattended: still denied: ${JSON.stringify(c)}`);
+ok(await P.checkPermission('finish', { summary: 'git checkout -b x was denied; operator must git push' }) === 'allow',
+  'prose that MENTIONS a checkout is not one — only bash commands are scanned');
+
+// …and the branch gets `<remote>/<name>` as its upstream, never the base it was cut from.
+{
+  const { setNewBranchUpstream, newBranchCreations } = await import(join(ROOT, 'dist/tools/git/branch.js'));
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { execSync } = await import('node:child_process');
+  const sh = (cmd, cwd) => execSync(cmd, { cwd, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  const base = mkdtempSync(join(tmpdir(), 'ayin-branch-'));
+  sh('git init -q --bare remote.git', base);
+  sh('git clone -q remote.git work', base);
+  const work = join(base, 'work');
+  sh('git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git branch -M dev && git push -q -u origin dev', work);
+  const cmd = 'git checkout -q -b fix/one origin/dev';
+  sh(cmd, work);
+  const note = setNewBranchUpstream(work, newBranchCreations(cmd)[0]);
+  ok(sh('git config branch.fix/one.remote', work) === 'origin' && sh('git config branch.fix/one.merge', work) === 'refs/heads/fix/one',
+    `new branch tracks origin/fix/one, not origin/dev (${note})`);
+  sh('git push -q', work);
+  ok(sh('git ls-remote --heads origin fix/one', work).includes('refs/heads/fix/one') && sh('git rev-parse --abbrev-ref @{upstream}', work) === 'origin/fix/one',
+    'a plain `git push` then creates origin/fix/one and the branch tracks it');
+}
+
 // ── the spell-check in FRONT of the passthrough ─────────────────────────────────
 // `runBang` stays verbatim (above); the one thing allowed to change a typed line is `vetRewrite`,
 // and what it must mostly do is REFUSE. A model asked to "fix and maybe improve" a command will

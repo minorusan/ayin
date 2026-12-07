@@ -40,6 +40,7 @@ import { basename, extname } from 'node:path';
 import { isImagePath } from '../../image.js';
 import { recordRead } from '../readGuard.js';
 import { snapEnd } from '../readWindow.js';
+import { toolCallTrace } from '../runtime.js';
 
 /**
  * How many files one call may name — SCALED TO THE WINDOW, not a constant.
@@ -144,6 +145,9 @@ export const tool: Tool = {
   ],
 
   async execute(params) {
+    const c = toolCallTrace();
+    c.addEval({ key: 'skipped', value: 0, condition: 'more', label: 'files skipped' });
+    c.addEval({ key: 'clipped', value: 0, condition: 'more', label: 'files clipped' });
     if (!params.paths) return 'Error: paths required — comma-separated absolute file paths';
     const given = params.paths.split(/[,\n]/).map((p) => p.trim()).filter(Boolean);
     if (!given.length) return 'Error: paths required — comma-separated absolute file paths';
@@ -152,7 +156,9 @@ export const tool: Tool = {
     // the whole reason to call this instead of reading them one at a time.
     const capLines = await readCap();
     const limitFiles = maxFiles(capLines);
+    c.resource('requested', given.length);
     if (given.length > limitFiles) {
+      c.resource('refused', 1); c.set('reason', 'tooManyPaths');
       return `Error: ${given.length} paths — this model's window allows ${limitFiles} per call `
         + `(${capLines} lines of budget). Past that it is a directory listing, not a read: use `
         + `list_dir or grep to narrow first.`;
@@ -185,7 +191,9 @@ export const tool: Tool = {
       ok.push({ given: g, resolved, lines, total: lines.length, bytes: raw.length, share: 0 });
     }
 
+    c.resource('skipped', skipped.length);
     if (!ok.length) {
+      c.resource('refused', 1); c.set('reason', 'nothingReadable');
       return `Error: nothing readable.\n${skipped.map((s) => `  ${s}`).join('\n')}`;
     }
 
@@ -233,6 +241,11 @@ export const tool: Tool = {
      * now answers it for the set, so the decision needs no scrolling.
      */
     const clipped = blocks.length - ok.filter((f) => f.share >= f.total).length;
+    c.resource('files', blocks.length);
+    c.resource('lines', spent);
+    c.resource('budget', total);
+    c.resource('clipped', Math.max(0, clipped));
+    c.resource('skipped', skipped.length);
     const header = `${blocks.length} file(s), ${spent} lines (budget ${total})`
       + (blocks.length && clipped <= 0
         ? ' — every file COMPLETE, nothing withheld; no follow-up read is needed'

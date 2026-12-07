@@ -16,7 +16,7 @@
  * the allowlisted escape hatch for a read method none of the five wrap (`reactions.get`, `team.info`).
  */
 
-import { toolLlm, toolLog, toolPrompts, toolReport } from '../../runtime.js';
+import { toolCallTrace, toolLlm, toolLog, toolPrompts, toolReport, type ToolTrace } from '../../runtime.js';
 import {
   channelList, history, lookupUser, msgLine, rawCall, replies, search, verifyAccess, whoAmI,
 } from './client.js';
@@ -24,6 +24,10 @@ import { credentialSummary, readCredentials } from './credentials.js';
 
 /** Rounds of read-then-think. Each is one LLM call. */
 const MAX_ROUNDS = 6;
+
+/** Tracing never throws into the connector. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
+
 
 /** Reads (any verb) one question may need. Past this the loop is browsing, not answering. */
 const MAX_ACTIONS = 5;
@@ -182,6 +186,7 @@ export async function askSlack(question: string): Promise<string> {
   let actions = 0;
 
   for (let round = 1; round <= MAX_ROUNDS; round++) {
+    rec((t) => t.resource('innerRounds', round));
     // THE LAST ROUND, A STALL, OR THE ACTION BUDGET SPENT → answer-only, enforced here rather than
     // merely asked for: a model that keeps reading past the point of having enough is not thorough,
     // it is stuck, and the fix (jira/sentry, measured) is to withdraw the option rather than ask.

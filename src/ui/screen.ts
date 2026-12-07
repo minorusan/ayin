@@ -29,9 +29,32 @@ import { installWidthPatch } from './width.js';
  */
 installWidthPatch();
 
+/**
+ * COLOUR, also before the screen exists. Two blessed defaults turned every diff band into black-on-cyan.
+ *
+ *   · Its hex→palette cache is filled while the palette is still being built, so most exact palette
+ *     colours (`#005f00`, `#5f0000`, …) come back as black or white. Emptying it makes `{#rrggbb-fg}`
+ *     match what it says.
+ *   · On Windows it assumes the `windows-ansi` terminal, which reports 8 colours, so every dark
+ *     background reduces to black. Windows Terminal and the Win10+ console speak 256; so does anything
+ *     advertising `COLORTERM` or a `*256color` TERM. `AYIN_COLORS=8|16|256` overrides.
+ */
+(blessed as unknown as { colors: { _cache: Record<number, number> } }).colors._cache = {};
+function colorDepth(reported: number): number {
+  const forced = Number(process.env.AYIN_COLORS);
+  if ([8, 16, 256].includes(forced)) return forced;
+  const capable = process.platform === 'win32' || /truecolor|24bit/i.test(process.env.COLORTERM ?? '')
+    || /256col/i.test(process.env.TERM ?? '');
+  return capable ? Math.max(reported, 256) : reported;
+}
+
 export const screen: blessed.Widgets.Screen = HEADLESS
   ? noopScreen
   : blessed.screen({ smartCSR: true, title: 'ayin', fullUnicode: true });
+if (!HEADLESS) {
+  const tput = (screen as unknown as { tput: { colors: number } }).tput;
+  tput.colors = colorDepth(tput.colors);
+}
 
 /**
  * BRACKETED PASTE. Tells the terminal that this program handles a paste itself.

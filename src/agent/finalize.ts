@@ -17,6 +17,7 @@ import { writeHandoff } from './endings.js';
 import { triggerSync } from './task.js';
 import { Flow, RoundCtx, TurnState } from './turn-state.js';
 import { pushToWindow } from './window.js';
+import { answerNoCall } from './no-call.js';
 
 /** Returns true if two strings are substantially the same (duplicate detection). */
 export function isSimilarText(a: string, b: string): boolean {
@@ -67,64 +68,18 @@ export async function finalizeAnswer(turn: TurnState, c: RoundCtx): Promise<Flow
   if (HEADLESS) {
     // CTA gate — if there's a deliverable the model hasn't produced, don't exit
     if (st.ctaTarget && !st.ctaDelivered && round < maxRounds - 2) {
+      pushToWindow('assistant', response);
       pushToWindow('user', getPrompt('ctaReminder', { TARGET: st.ctaTarget }));
       log('INFO', 'cta_reminder_on_text', { round: String(round), target: st.ctaTarget });
       return 'continue';
     }
 
-    /**
-     * IN HEADLESS, PROSE IS NEVER AN EXIT. `finish()` is the only way out.
-     *
-     * Interactive is different and stays different: there, a reply with no tool call IS the answer,
-     * the operator reads it, and the turn is over. Headless has no reader. A model that narrates
-     * "let me check X" and stops has not answered anybody — it has been switched off mid-sentence,
-     * and from outside that is indistinguishable from deciding it was done.
-     *
-     * This used to forgive ONE such reply and exit on the second (`reason: double_text`). Measured
-     * over many runs: every empty-handed run in every mode ended exactly that way, six of six, each
-     * with an intention as its last words. The cap made it worse rather than better — with rounds
-     * bounded the model finished at round 89 of 90, and with the hook on `finish` two further runs
-     * reached the cap having never called it at all.
-     *
-     * So the count is gone. Every text-only reply is answered with the same fact — nothing was
-     * performed, nobody is reading this, say `finish()` if you are done — and the loop goes round.
-     * The operator owns the stop button; the model owns `finish()`; nothing else ends a headless turn.
-     */
     turn.consecutiveText++;
     {
-      // First text response after a tool call — print and continue
       if (parsed.text) { addMessage('assistant', parsed.text); turn.lastPrintedText = parsed.text; }
-
-      /**
-       * THE SECOND CHANCE HAS TO SAY SOMETHING.
-       *
-       * This branch already existed and already worked: one text-only reply is forgiven and the loop
-       * goes round again. But it went round SILENTLY — the model saw no new information, so it
-       * produced the same kind of reply, hit the double-text exit, and the turn ended.
-       *
-       * Measured on real runs: every empty-patch run in every mode ended exactly this way, six of
-       * six, and the last thing each model said was an intention. "Let me confirm the exact
-       * mechanism with a minimal reproduction before fixing." Then nothing. It had found the bug and
-       * was switched off mid-sentence, which from outside is indistinguishable from deciding to stop.
-       *
-       * So the extra round now carries the one fact the model is missing: that its reply performed
-       * nothing. Two acceptable answers, named, because "try again" is not something a model can act
-       * on — make the call, or stop ON PURPOSE and say why. The second is a real answer here: an
-       * agent that reports a cause and declines to guess at the fix has done the job it was given.
-       *
-       * Split on whether anything has actually changed this turn. With edits behind it, prose is
-       * plausibly a conclusion and the reminder stays neutral; with none, it is almost certainly a
-       * narrated intention, and saying so is the whole point.
-       */
-      pushToWindow('user', renderToolResult(
-        'This session is headless — there is no one reading your replies, so prose reaches nobody and '
-        + 'changes nothing. '
-        + (turn.mutations === 0
-          ? 'Nothing has been changed this turn either; describing an action does not perform it. '
-          : `${turn.mutations} edit(s) have landed this turn. `)
-        + 'If the work is done, call finish() with a summary — that is the only way this turn ends. '
-        + 'If you are stopping without a fix, call finish() and give the cause. Otherwise make the next '
-        + 'tool call now.'));
+      // The same note every no-call reply gets (`no-call.ts`): the reply is kept, the model is told
+      // nothing ran, and a second attempt replaces the first instead of stacking.
+      answerNoCall(turn, parsed.text ?? response);
       log('INFO', 'headless_text_continue', { round: String(round), mutations: String(turn.mutations), run: String(turn.consecutiveText) });
       return 'continue';
     }

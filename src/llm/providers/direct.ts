@@ -33,8 +33,15 @@ import type {
  */
 export async function httpGenerate(messages: LlmMessage[], opts?: GenerateOptions): Promise<GenerateResult> {
   let usage: TokenUsage | undefined;
-  const content = await transportChat(messages, { ...(opts ?? {}), onUsage: (u) => { usage = u; } });
-  return usage ? { content, usage } : { content };
+  let reasoning = '';
+  let thinkRefused = '';
+  const content = await transportChat(messages, {
+    ...(opts ?? {}),
+    onUsage: (u) => { usage = u; },
+    onThinking: (t) => { reasoning = t; },
+    onThinkRefused: (m) => { thinkRefused = m; },
+  });
+  return { content, ...(usage ? { usage } : {}), ...(reasoning ? { reasoning } : {}), ...(thinkRefused ? { thinkRefused } : {}) };
 }
 
 /** `GET /api/status`, for every provider. Never throws — an unreachable endpoint is `{ok:false}`. */

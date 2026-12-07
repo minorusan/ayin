@@ -12,6 +12,15 @@ export interface Message {
   content: string;
   pinned?: boolean;
   continues?: boolean;
+  /**
+   * Native mode only, read at the door by `llm/tool-history.ts`: the call an assistant turn made, and
+   * on the result the call it answers plus the `name(params) →` head the text form carries. Text
+   * transports never look at these, and a restored session has none.
+   */
+  toolCall?: { name: string; params: Record<string, string> };
+  toolResult?: { name: string; head: string };
+  /** A reply with no tool call, or the note answering it — replaced by the next one. See `no-call.ts`. */
+  noCall?: boolean;
 }
 
 export const conversationWindow: Message[] = [];
@@ -22,6 +31,8 @@ export const st = {
   immediateCancel: false,
   nudgeForQueuedMessage: false,
   currentGoal: '',
+  /** The request of an interrupted turn whose window was just restored; consumed by the next turn. */
+  resumedGoal: '',
   projectExpertise: '',
   ctaDelivered: false,
   ctaTarget: '',  // e.g., file path from write_file instruction

@@ -19,7 +19,7 @@ import { guardCheck, guardNoteDenied } from '../tool-guard.js';
 import { st } from './state.js';
 import { paramPreviewOf } from './dispatch.js';
 import { noteRanCall } from './ledger.js';
-import { Flow, RoundCtx, TurnState, askForLastWord } from './turn-state.js';
+import { Flow, RoundCtx, TurnState, askForLastWord, FULL_VIEWS_PER_EDIT } from './turn-state.js';
 import { pushToWindow } from './window.js';
 
 /** A call that passed every check, with what the rest of dispatch needs to run it. */
@@ -57,6 +57,17 @@ export async function admitToolCall(turn: TurnState, c: RoundCtx, tcIdx: number,
     return 'next';
   }
   seenInBatch.add(batchKey);
+
+  /**
+   * TWO FULL VIEWS BETWEEN EDITS. A full view exists to be acted on; measured, models answered one with
+   * another (and another) — each a ~50 s thinking round re-reading what they had. The newest view stays
+   * pinned, so the third ask is refused with what to do instead, and any landed edit resets the count.
+   */
+  if (name === 'full_view' && turn.fullViewsSinceEdit >= FULL_VIEWS_PER_EDIT) {
+    log('INFO', 'full_view_refused', { round: String(round), since_edit: String(turn.fullViewsSinceEdit) });
+    pushToWindow('user', renderToolResult(getPrompt('fullViewLimit', { COUNT: String(turn.fullViewsSinceEdit) })));
+    return 'next';
+  }
 
   /**
    * A SHELL GREP BECOMES THE GREP TOOL — deterministically, before anything runs.

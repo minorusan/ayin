@@ -318,9 +318,10 @@ export function compressOldest(window: Message[], fixedTokens: number, canonical
  * instruction. Everything between them is history, newest first in value, so eviction runs from the
  * front.
  */
-export function trimToContext(messages: Message[]): Message[] {
+export function trimToContext(messages: Message[], reservedTokens = 0): Message[] {
   const ctx = activeContextTokens() || CONSERVATIVE_CONTEXT;
-  const budget = ctx - RESPONSE_RESERVE_TOKENS;
+  // `reservedTokens` is what the request carries OUTSIDE `messages` — the native tool schemas.
+  const budget = ctx - RESPONSE_RESERVE_TOKENS - reservedTokens;
   if (budget <= 0) return messages;
 
   const total = (ms: Message[]): number => ms.reduce((n, m) => n + approxTokens(m.content), 0);

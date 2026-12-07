@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DIST = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
-const { promisesTheReportItself, reportsRatherThanPromises, announcedWithoutActing, worthAsking, saysNotFinished } = await import(`file://${join(DIST, 'announced.js')}`);
+const { promisesTheReportItself, reportsRatherThanPromises, announcedWithoutActing, announcesNextAction, worthAsking, saysNotFinished } = await import(`file://${join(DIST, 'announced.js')}`);
 
 let fails = 0;
 const ok = (cond, label, extra = '') => {
@@ -197,6 +197,28 @@ console.log('\n— necessity is a promise too: "I need to …" and then the turn
   // An anchor BEFORE the necessity means it delivered first, same rule as for "I will".
   ok(reportsRatherThanPromises('The bug is at src/queue.ts:31 — the lock is released twice. I need to write a test for it next.'),
     'a finding followed by "I need to …" is a finding with a note');
+}
+
+// ── an edit request is a build turn even when triage did not run (agent/turn-kind.ts) ──
+// Measured on one bug-fix task: five of six turns ended on "… `Keys.cs` … Let me do the edits now."
+// because the turn was judged a question and the anchor before the promise read as a finding.
+{
+  const K = await import(`file://${join(DIST, 'agent', 'turn-kind.js')}`);
+  K.resetTurnKindForTests();
+  for (const [input, want] of [
+    ['Perform the analysis and update Parser.cs as the ticket suggests, if necessary.', 'build'],
+    ['Okay. Perform the check and fix if needed.', 'build'],
+    ['Go on', 'build'],
+    ['Okay, please add those fixes', 'build'],
+    ['Okay, do the edits', 'build'],
+    ['How does the parser handle escapes?', null],
+    ['Explain why the row is missing', null],
+    ['What would you change to add a new case?', null],
+    ['Go on', null],
+    ['Read the ticket and summarise it', null],
+  ]) ok(K.guessTurnKind(input) === want, `turn kind ${want ?? 'answer'}: ${JSON.stringify(input.slice(0, 50))}`);
+  ok(announcesNextAction('I have all the context I need. Let me make the remaining edits now.'),
+    'a bare "let me make the edits now" is a promise — on a build turn it is answered, even before any tool ran');
 }
 
 console.log(fails ? `\nannounced check: ${fails} FAILED` : '\nannounced check: all passed');

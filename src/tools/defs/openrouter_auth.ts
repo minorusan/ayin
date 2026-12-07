@@ -1,6 +1,6 @@
 import OpenAI from 'openai';
 import type { Tool } from '../base.js';
-import { toolLog, toolReport } from '../runtime.js';
+import { toolCallTrace, toolLog, toolReport, toolTrace, type ToolTrace } from '../runtime.js';
 import { readVendorKey, readVendorModel, vendorEnvFile, writeVendorCredentials } from '../credentials/compat.js';
 import { vendor } from '../../llm/vendors.js';
 
@@ -104,6 +104,14 @@ function setupMessage(): string {
     + `and /model on its own to pick from the free models.`;
 }
 
+/** Tracing never throws into the tool. `ok` is 0/1; the reason is a fixed phrase, never provider text or the key. */
+const rec = (f: (t: ToolTrace) => void): void => { try { f(toolCallTrace()); } catch { /* ignore */ } };
+const outcome = (ok: boolean, reason?: string): void => rec((t) => {
+  t.resource('ok', ok ? 1 : 0);
+  if (!ok && reason) t.set('reason', reason);
+  t.addEval({ key: 'ok', value: 0, condition: 'equal', label: 'auth not ok' });
+});
+
 export const tool: Tool = {
   name: 'openrouter_auth',
   icon: '🔑',
@@ -123,26 +131,37 @@ export const tool: Tool = {
   async execute(params) {
     const text = (params.text ?? '').trim();
     if (!text) {
-      return readVendorKey(OR.id, OR.envKey)
+      const configured = Boolean(readVendorKey(OR.id, OR.envKey));
+      outcome(configured, 'no key configured');
+      return configured
         ? `${summary()}\nSwitch to it with /model ${OR.id}, then /model to pick a model.`
         : setupMessage();
     }
 
     const key = KEY_RE.exec(text)?.[0];
     if (!key) {
+      outcome(false, 'no key in text');
       return `No ${OR.label} key in that text — one looks like \`sk-or-v1-…\`. Paste the key itself.\n\n${setupMessage()}`;
     }
     const model = MODEL_RE.exec(text.replace(key, ''))?.[0] ?? readVendorModel(OR.id, OR.envModel);
 
     toolReport(`openrouter: verifying the key against ${OR.baseURL}`);
-    const check = await verify(key);
+    const phase = toolTrace('verify key');
+    let check: Awaited<ReturnType<typeof verify>>;
+    try {
+      check = await verify(key);
+    } finally {
+      phase.release();
+    }
     if (!check.ok) {
+      outcome(false, 'key rejected or unreachable');
       toolLog().warn('openrouter_auth_rejected', { reason: check.reason });
       return `openrouter: ${check.reason}\nNothing was saved.`;
     }
 
     const account = await limits(key);
     const path = writeVendorCredentials(OR.id, OR.label, OR.envKey, OR.envModel, { key, model });
+    outcome(true);
     toolLog().info('openrouter_auth_saved', {
       model: model || '(provider default)', file: path,
       free: String(check.probe.free), tools: String(check.probe.tools),

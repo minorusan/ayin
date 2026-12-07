@@ -5,11 +5,11 @@
 
 import { renderToolResult, activeContextTokens } from '../llm/manager.js';
 import { pushMessage } from '../summary.js';
-import { addMessage } from '../ui.js';
+import { addMessage, HEADLESS } from '../ui.js';
 import { log } from '../log.js';
 import { IDLE_CALL, noteCall } from '../lost.js';
 import { looksLikeDeferral } from '../deferral.js';
-import { promisesTheReportItself, reportsRatherThanPromises, stoppedShort } from '../announced.js';
+import { announcesNextAction, promisesTheReportItself, reportsRatherThanPromises, stoppedShort } from '../announced.js';
 import { attemptsSummary, claimsAnEditThatDoesNotExist, editAttempts } from '../edit-truth.js';
 import { recordRaw, recordAnswer } from '../session-record.js';
 // The FULL record (opt-in, unclipped) runs alongside the clipped operating record above — see
@@ -20,6 +20,7 @@ import { gateAdoption, nextBrief, implementedCount, stopAwaitingOperator } from 
 import { turnRequestKind } from '../plan/index.js';
 import { st } from './state.js';
 import { finalizeAnswer } from './finalize.js';
+import { answerNoCall } from './no-call.js';
 import { callLedger, SHEET_SHARE, VERIFY_TURNS_MAX, renderLedgerMenu } from './ledger.js';
 import { treeChangedFiles } from './tree.js';
 import { Flow, RoundCtx, TurnState, askForLastWord, MAX_STALLED_NUDGES, REPORT_NUDGE_MAX } from './turn-state.js';
@@ -75,7 +76,8 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
    * Headless is unchanged either way: prose is never an exit there, and this only decides whether the
    * reply is SEEN on its way back round to `finish()`.
    */
-  const answeringTurn = (): boolean => turnRequestKind() !== 'build';
+  // Triage when it ran; otherwise what the message asked for (`turn-kind.ts`). Null still means answer.
+  const answeringTurn = (): boolean => (turnRequestKind() ?? turn.kindGuess) !== 'build';
   const replyIsTheAnswer = (text: string): boolean => answeringTurn() && reportsRatherThanPromises(text);
 
   // ── IS THIS AN ANSWER, OR IS IT MID-WORK? ──────────────────────────
@@ -142,7 +144,13 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
    * the only thing that can change a temperature-zero answer. Bounded hard, and after the bound the
    * ordinary discard resumes — a nudge that can repeat is the loop it replaced.
    */
-  if (answeringTurn() && turn.reportNudges < REPORT_NUDGE_MAX && promisesTheReportItself(parsed.text ?? response)) {
+  /**
+   * HEADLESS ASKS NONE OF THE PROSE QUESTIONS BELOW. Nobody reads a reply there and only `finish`
+   * ends the turn, so whether the text promises, defers or claims makes no difference to what happens
+   * next: it is answered by the one no-call note either way. Classifying it first cost a nudge with
+   * its own wording per classifier, and for one of them a model call.
+   */
+  if (!HEADLESS && answeringTurn() && turn.reportNudges < REPORT_NUDGE_MAX && promisesTheReportItself(parsed.text ?? response)) {
     turn.reportNudges++;
     recordRaw(round, 'promised the report instead of writing it', response);
     log('INFO', 'report_promise_nudged', { round: String(round), attempt: String(turn.reportNudges) });
@@ -170,11 +178,17 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
     return 'continue';
   }
 
-  if (touchedAnythingThisTurn() && !stopAwaitingOperator() && !replyIsTheAnswer(parsed.text ?? response)) {
+  /**
+   * ON AN EDIT TURN A BARE PROMISE IS MID-WORK EVEN BEFORE ANY TOOL HAS RUN. Gated on tools alone, the
+   * second "Let me make the remaining edits now." of a turn whose one announced-nudge was already spent
+   * ended it — measured, the operator then typed "do the edits".
+   */
+  const promisedEditUnstarted = !answeringTurn() && announcesNextAction(parsed.text ?? response);
+  if ((touchedAnythingThisTurn() || promisedEditUnstarted) && !stopAwaitingOperator() && !replyIsTheAnswer(parsed.text ?? response)) {
     turn.workingRetries++;
     // The transcript keeps it; the model's context does not. "Why did it stop there" stays
     // answerable tomorrow without the failed round shaping the next one.
-    recordRaw(round, 'no tool call while working — round discarded, step retried', response);
+    recordRaw(round, 'no tool call while working — answered with the no-call note', response);
     log('INFO', 'working_retry', {
       attempt: String(turn.workingRetries), round: String(round), toolsRun: String(turn.toolsRunThisTurn),
     });
@@ -218,12 +232,14 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
       if (askForLastWord(turn, round)) return 'continue';
       return 'break';
     }
+    // KEPT AND ANSWERED, not discarded — see `no-call.ts` for why the discard looped.
+    answerNoCall(turn, parsed.text ?? response);
     return 'continue';
   }
   // A final answer that only says WHAT TO LOOK FOR is not an answer. One nudge, then accepted
   // regardless — an answer that is genuinely uncertain must be able to say so, and a guard that
   // can loop is worse than the behaviour it corrects. See src/deferral.ts.
-  if (turn.deferralNudges < 1 && looksLikeDeferral(parsed.text ?? response, touchedAnythingThisTurn())) {
+  if (!HEADLESS && turn.deferralNudges < 1 && looksLikeDeferral(parsed.text ?? response, touchedAnythingThisTurn())) {
     turn.deferralNudges++;
     recordRaw(round, 'deferral — named what to look for, not what was found', response);
     log('INFO', 'deferral_nudge', { round: String(round) });
@@ -259,7 +275,7 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
    * ONE nudge, and the tools stay attached — the missing thing is a CALL, so the tool-less recovery
    * that fixes an empty answer cannot supply it.
    */
-  if (turn.announcedNudges < 1 && await stoppedShort(parsed.text ?? response, touchedAnythingThisTurn(), userInput)) {
+  if (!HEADLESS && turn.announcedNudges < 1 && await stoppedShort(parsed.text ?? response, touchedAnythingThisTurn(), userInput)) {
     turn.announcedNudges++;
     recordRaw(round, 'announced an action and ended the turn', response);
     log('INFO', 'announced_nudge', { round: String(round) });
@@ -278,7 +294,7 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
   // AGAINST THE TREE. The ledger is per-turn, so after a restart a real edit made by the previous
   // incarnation reads as zero — and this guard would tell a model that correctly reported its own
   // change to "apply or retract" a fix already sitting in the file.
-  const writtenNow = turn.unwrittenClaimNudges < 1 ? treeChangedFiles() : null;
+  const writtenNow = !HEADLESS && turn.unwrittenClaimNudges < 1 ? treeChangedFiles() : null;
   // NEVER WITHOUT A TREE TO READ. Outside a repository "nothing was written" is unknowable, and
   // accusing a model of an imaginary edit is the more expensive of the two mistakes.
   if (writtenNow !== null
@@ -333,7 +349,8 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
   }
   recordAnswer(response_);
   transcribeAnswer(response_);
-  pushToWindow('assistant', response_);
+  // Headless: the reply is not an answer, and `finalizeAnswer` puts it in the window with its note.
+  if (!HEADLESS) pushToWindow('assistant', response_);
   pushMessage('assistant', response_);
 
 

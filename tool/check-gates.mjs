@@ -898,7 +898,8 @@ console.log('\nfinish() is the only exit, and it carries the answer');
   const agentSrc = agentSources(REPO);
   ok(/name === 'finish'[\s\S]{0,400}?qaChangedFiles\(\)/.test(agentSrc),
     'the loop composes the answer from the turn evidence, which the tool layer may not reach');
-  ok(/touchedAnythingThisTurn\(\) && !stopAwaitingOperator\(\)[\s\S]{0,300}?workingRetries\+\+/.test(agentSrc),
+  // Also reached BEFORE any tool ran when a build turn's reply is a bare promise (agent/turn-kind.ts).
+  ok(/touchedAnythingThisTurn\(\)( \|\| promisedEditUnstarted\))? && !stopAwaitingOperator\(\)[\s\S]{0,300}?workingRetries\+\+/.test(agentSrc),
     'a working turn DISCARDS a tool-less reply and retries the step instead of ending');
   const discardAt = agentSrc.indexOf('workingRetries++');
   const block = agentSrc.slice(discardAt, discardAt + 600);
@@ -1070,8 +1071,13 @@ console.log('\nthe $ marker: a finished reply says so, and the harness verifies 
   // The marker is gone: termination is a finish() call, not a formatting convention the model may ignore.
   ok(!/MAX_WORKING_RETRIES/.test(ag),
     'discards are UNCAPPED — the turn ends at finish(), and a cap is the old bug wearing a new number');
-  ok(/if \(hasToolCalls\) \{ turn\.consecutiveText = 0; turn\.workingRetries = 0; \}/.test(ag),
+  ok(/if \(hasToolCalls\) \{ turn\.consecutiveText = 0; turn\.workingRetries = 0; turn\.noCallReplies = 0; \}/.test(ag),
     '…and any tool call resets it, so a model that IS advancing is never cut off');
+  // A no-call reply is no longer DISCARDED: the same history produced the same reply, round after round.
+  ok(/answerNoCall\(turn, parsed\.text \?\? response\);\s*\n\s*return 'continue';/.test(ag) && !/round discarded, step retried/.test(ag),
+    'a reply with no call is kept and answered with the no-call note — the next prompt is never the one that just failed');
+  ok(/if \(!HEADLESS && turn\.announcedNudges < 1 && await stoppedShort\(/.test(ag) && /if \(!HEADLESS && turn\.deferralNudges < 1/.test(ag),
+    'headless asks none of the prose questions — only finish ends the turn, so classifying the text changes nothing');
   ok(/name === 'finish'/.test(ag), 'finish() is what ends a turn');
 }
 
@@ -1631,9 +1637,11 @@ unsub();
 lg.log('INFO', 'gate_after_unsub');
 lg.flushLogs();
 ok(!sinkSaw.includes('gate_after_unsub'), 'unsubscribing stops delivery');
+// Counted against the sinks already attached (the session trace registers one), not against zero.
+const sinksBefore = lg.logSinkCount();
 lg.addLogSink(() => { throw new Error('gate: deliberately broken sink'); });
 for (let i = 0; i < 4; i++) { lg.log('INFO', 'gate_bad_sink'); lg.flushLogs(); }
-ok(lg.logSinkCount() === 0, 'a sink that keeps throwing is dropped, and never reaches the caller');
+ok(lg.logSinkCount() === sinksBefore, 'a sink that keeps throwing is dropped, and never reaches the caller');
 ok(readFileSync(lg.getLogFile(), 'utf-8').includes('gate_bad_sink'),
   'logging keeps working while a subscriber is broken');
 const logSrc = readFileSync(join(DIST, '..', 'src', 'log.ts'), 'utf-8');
@@ -1731,6 +1739,39 @@ ok(!roundLine.test(m1[0].content) && !roundLine.test(m3[0].content),
 const tail3 = m3[m3.length - 1];
 ok(roundLine.test(tail3.content) && /<session-context>/.test(tail3.content),
   'per-round material rides in a trailing turn instead, where only new tokens are new work', String(tail3.content).slice(0, 60));
+
+// AN EVICTION STAYS EVICTED. `trimToContext` overshoots so the following rounds append to an unchanged
+// prefix; it trimmed a copy, so every later round cut at a different message and re-prefilled the lot.
+{
+  agentMod.restoreConversation([]);
+  // Sized from the window the gate actually has — a live endpoint may have granted 131k, not 16k.
+  const mgrMod = await import(`file://${join(DIST, 'llm', 'manager.js')}`);
+  // Eight exchanges, so an operator's message cap (windowSize) is not what does the evicting; the bulk
+  // rides in the user half, which `recordSlashTurn` does not clip.
+  const pairs = 8;
+  const bulk = Math.ceil(((mgrMod.activeContextTokens() || 16384) * mgrMod.charsPerToken() * 1.1) / pairs);
+  for (let i = 0; i < pairs; i++) agentMod.recordSlashTurn(`question ${i} ` + 'x'.repeat(bulk), `answer ${i}`);
+  const first = (ms) => ms[1].content.slice(0, 24);
+  const r1 = agentMod.buildMessages(0, 20);
+  ok(r1.length - 2 < pairs * 2, 'a window past the budget is evicted from the front', `${r1.length} messages sent`);
+  // ONE more exchange, small enough to fit in the headroom the overshoot left. With the eviction
+  // written back it is simply appended: two more messages, same first one. Trimming a copy instead
+  // puts the whole window over budget again and something else is cut — which is the regression.
+  agentMod.recordSlashTurn(`follow-up ` + 'y'.repeat(Math.floor(bulk * pairs * 0.12)), 'short answer');
+  const r2 = agentMod.buildMessages(1, 20);
+  if (mgrMod.activeContextTokens() > 0) {
+    ok(r2.length === r1.length + 2 && first(r2) === first(r1),
+      'the round after an eviction only appends — the eviction was written back, so the prefix did not move',
+      `${r1.length} -> ${r2.length} messages, first ${first(r1)} -> ${first(r2)}`);
+  } else {
+    // No endpoint told us the window: the trim ran against the conservative guess, and a guess is
+    // never persisted — the whole window must still be there for a model that has room for it.
+    agentMod.restoreConversation([]);
+    agentMod.recordSlashTurn('probe', 'probe');
+    ok(r2.length <= r1.length + 2, 'with the window unknown the trim shapes the prompt and persists nothing');
+  }
+  agentMod.restoreConversation([]);
+}
 
 // AYIN_UNCHAINED: an experiment switch must be OFF unless asked for, unambiguously
 const priorUnchained = process.env.AYIN_UNCHAINED;
@@ -2007,7 +2048,7 @@ const bigDiff = ['File: /tmp/x.ts', '@@ -1 +1 @@', ...Array.from({ length: 3000 
 const diffCard = chat.formatToolResultForChat('write_file', bigDiff, 120);
 ok(diffCard.split('\n').length < 60, 'a 3000-line diff no longer paints 3000 lines', `${diffCard.split('\n').length} lines`);
 ok(/more line/.test(diffCard) && /Ctrl\+O/.test(diffCard), 'the omission is stated and points at the full output');
-ok(diffCard.includes('File: /tmp/x.ts'), 'the diff header survives truncation');
+ok(chat.isDiffCard(diffCard) && diffCard.includes('/tmp/x.ts'), 'the diff header — the file — survives truncation');
 ok(diffCard.includes('line 2999'), 'the diff TAIL survives — a diff\'s end matters too');
 
 const oneHugeLine = `{"blob":"${'x'.repeat(400_000)}"}`;
@@ -2628,7 +2669,8 @@ console.log('\nmarkdown rendering (dialog body / QA cards)');
     // The prompt catalogue and the native schemas must agree, or the model is offered a tool the
     // prompt never described, or told about one it cannot call.
     const mgr = readFileSync(join(DIST, '..', 'src', 'llm', 'manager.ts'), 'utf-8');
-    ok(/reg\.modelTools\(\)\.map/.test(mgr), 'native tool schemas come from the same list as the prompt');
+    ok(/reg\.modelToolSchemas\(\)/.test(mgr) && /function modelToolSchemas\(\)[\s\S]{0,300}?return modelTools\(\)\.map/.test(reg),
+      'native tool schemas come from the same list as the prompt');
     ok(/const toolDefs = modelTools\(\)/.test(reg), '…and so does the prompt catalogue');
 
     // Refusing must be honest: the tool exists, it is simply not the agent's.

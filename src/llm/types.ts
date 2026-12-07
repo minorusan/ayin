@@ -20,6 +20,20 @@ export type { ParseAllResult, ParsedToolCall };
 export interface LlmMessage {
   role: string;
   content: string;
+  /**
+   * Set only at the door, by `llm/tool-history.ts`, for a request that declares tools: the calls an
+   * assistant turn made, and on a `tool` turn which call it answers. The loop never writes these.
+   */
+  toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>;
+  toolCallId?: string;
+  toolName?: string;
+  /**
+   * What the agent loop records in native mode, read by `tool-history.ts`: the call an assistant turn made, and
+   * on the result the call it answers plus the `name(params) →` head the text form carries. Text
+   * transports never look at these, and a restored session has none.
+   */
+  toolCall?: { name: string; params: Record<string, string> };
+  toolResult?: { name: string; head: string };
 }
 
 export interface ModelDialect {

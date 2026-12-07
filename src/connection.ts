@@ -50,7 +50,7 @@ export function currentRequestId(): string { return inFlightRequestId; }
  */
 export function llmCallInFlight(): boolean { return inFlightRequestId !== ''; }
 
-import { takePendingImages } from './image.js';
+import { hasPendingImages, takePendingImages } from './image.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -76,6 +76,16 @@ export function llmBaseUrl(): string {
   const configured = getConfigString('llmUrl');
   if (configured) return configured;
   return 'http://localhost:9100';
+}
+
+/**
+ * Base of the endpoint's OpenAI-compatible surface, the part an SDK appends `/chat/completions` to.
+ * env AYIN_LLM_CHAT_URL → `llmChatUrl` (`/set llm-chat-url …`) → `<llmUrl>/v1`. Separate from llmUrl
+ * because a gateway may serve that surface on another port than its `/api/generate` contract.
+ */
+export function llmChatBaseUrl(): string {
+  const set = (process.env.AYIN_LLM_CHAT_URL ?? '').trim() || getConfigString('llmChatUrl');
+  return (set || `${llmBaseUrl()}/v1`).replace(/\/+$/, '');
 }
 
 // ── Config ──────────────────────────────────────────────────────────
@@ -159,9 +169,12 @@ export async function llmChat(
      * the fields simply never triggers it, and "not reported" stays distinguishable from zero.
      */
     onUsage?: (usage: { in: number; out: number }) => void;
+    /** Called with the model's thinking (`thinking`, or the older `reasoning`), when it returned any. */
+    onThinking?: (text: string) => void;
+    /** Called when `thinking` was asked for and the endpoint refused it; the call is then made without. */
+    onThinkRefused?: (message: string) => void;
   } = {},
 ): Promise<string> {
-  const { THINKING_MODE } = await import('./ui.js');
   const llmUrl = await getLlmUrl();
 
   if (!llmUrl) {
@@ -182,6 +195,8 @@ export async function llmChat(
   let lastErr: unknown;
 
   const images = takePendingImages();
+  // Per call, never global: the caller decided. Dropped for the rest of this call if the endpoint refuses.
+  let think = opts.thinking === true;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const controller = new AbortController();
@@ -216,7 +231,7 @@ export async function llmChat(
         priority: 'interactive',
         owner: 'ayin',
       };
-      if (opts.thinking ?? THINKING_MODE) body.thinking = true;
+      if (think) body.think = true;
       if (images.length) body.images = images;
       if (opts.tools?.length) body.tools = opts.tools;
 
@@ -236,13 +251,26 @@ export async function llmChat(
 
       if (!res.ok) {
         const errBody = await res.text();
+        /**
+         * THINKING REFUSED IS NOT A FAILED CALL. The endpoint answers 400 when the preset's think toggle
+         * is off or the model cannot think — it never silently answers without. The turn should not
+         * die over an upgrade, so the same request goes again without `think`, at once, and the
+         * refusal is reported to the caller (which puts it on the trace). Not a retry attempt.
+         */
+        if (think && res.status === 400 && /think/i.test(errBody)) {
+          think = false;
+          fileLog('WARN', 'llm_think_refused', { error: errBody.slice(0, 300) });
+          opts.onThinkRefused?.(errBody.slice(0, 300));
+          attempt--;
+          continue;
+        }
         throw new Error(`endpoint ${res.status}: ${errBody}`);
       }
 
       const bodyText = await res.text();
       fileLog('INFO', 'llm_body_received', { bodyBytes: String(bodyText.length), elapsedMs: String(Date.now() - reqStart) });
 
-      type Body = { content?: string; reasoning?: string; toolCalls?: NativeToolCall[]; promptTokens?: number; evalTokens?: number };
+      type Body = { content?: string; thinking?: string; reasoning?: string; toolCalls?: NativeToolCall[]; promptTokens?: number; evalTokens?: number };
       let data: Body;
       try {
         data = JSON.parse(bodyText) as Body;
@@ -255,6 +283,8 @@ export async function llmChat(
       // returned, so this function's contract (messages → text) is unchanged for every existing
       // caller — only the provider that ASKED for tools looks at them.
       if (data.toolCalls?.length) opts.onToolCalls?.(data.toolCalls);
+      const thought = data.thinking || data.reasoning;
+      if (thought) opts.onThinking?.(thought);
       // The counts the runtime already sent. `promptTokens` alone is still worth reporting — a gateway
       // that streams cannot always know the output count, and half the price is not no price.
       if (typeof data.promptTokens === 'number' || typeof data.evalTokens === 'number') {
@@ -303,6 +333,79 @@ export async function llmChat(
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
+
+/**
+ * A ROUND THAT MUST END IN A TOOL CALL — the endpoint's OpenAI-compatible route, `tool_choice: required`.
+ *
+ * `/api/generate` has nowhere to say "a call, not prose", and that gap is what the whole family of
+ * no-call guards in the loop exists to paper over. The same host serves `/v1/chat/completions`, where
+ * the choice can be stated and the server decodes exactly one call to a listed tool or fails the
+ * request saying why. Same door: the configured endpoint, nothing else.
+ *
+ * Returns NULL when this route cannot serve the call — the route is not there (404, remembered for the
+ * process so it is asked once), or an image is waiting and only `/api/generate` carries images. The
+ * caller then generates the ordinary way. Any other failure throws; the caller decides.
+ *
+ * One attempt, no retry loop: the fallback is a working transport that already retries.
+ */
+let chatCompletionsAbsent = false;
+
+export interface ChatCompletionsResult { content: string; toolCalls: NativeToolCall[]; usage?: { in: number; out: number } }
+
+export async function llmChatRequired(
+  messages: Array<Record<string, unknown>>,
+  opts: { tools: unknown[]; temperature?: number },
+): Promise<ChatCompletionsResult | null> {
+  if (chatCompletionsAbsent || hasPendingImages()) return null;
+  const llmUrl = await getLlmUrl();
+  if (!llmUrl) return null;
+  const controller = new AbortController();
+  activeLlmController = controller;
+  const timeout = setTimeout(() => controller.abort(), 20 * 60_000);
+  const url = `${llmChatBaseUrl()}/chat/completions`;
+  const started = Date.now();
+  try {
+    liveLlm('issued', { url });
+    fileLog('INFO', 'llm_fetch_start', { url, attempt: '1', toolChoice: 'required' });
+    const res = await undiciFetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages, tools: opts.tools, tool_choice: 'required', temperature: opts.temperature ?? 0.7 }),
+      signal: controller.signal,
+      dispatcher: llmAgent,
+    });
+    if (res.status === 404) {
+      chatCompletionsAbsent = true;
+      fileLog('INFO', 'llm_required_route_absent', { url });
+      liveLlm('failed', { error: 'route absent' });
+      return null;
+    }
+    const bodyText = await res.text();
+    if (!res.ok) throw new Error(`endpoint ${res.status}: ${bodyText.slice(0, 500)}`);
+    type Call = { function?: { name?: string; arguments?: unknown } };
+    type Body = { choices?: Array<{ message?: { content?: string | null; tool_calls?: Call[] } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
+    const data = JSON.parse(bodyText) as Body;
+    const msg = data.choices?.[0]?.message;
+    const toolCalls: NativeToolCall[] = (msg?.tool_calls ?? []).map((c) => {
+      const raw = c.function?.arguments;
+      let args: Record<string, unknown> = {};
+      // The OpenAI shape carries arguments as a JSON STRING; a lenient server may send the object.
+      if (typeof raw === 'string') { try { args = JSON.parse(raw) as Record<string, unknown>; } catch { args = {}; } }
+      else if (raw && typeof raw === 'object') args = raw as Record<string, unknown>;
+      return { name: c.function?.name, arguments: args };
+    });
+    fileLog('INFO', 'llm_done', { textBytes: String((msg?.content ?? '').length), elapsedMs: String(Date.now() - started), toolChoice: 'required', calls: String(toolCalls.length) });
+    liveLlm('returned', { elapsedMs: Date.now() - started });
+    const usage = data.usage ? { in: data.usage.prompt_tokens ?? 0, out: data.usage.completion_tokens ?? 0 } : undefined;
+    return { content: (msg?.content ?? '').replace(/^[\s\S]*<\/think>\s*/g, '').trim(), toolCalls, ...(usage ? { usage } : {}) };
+  } catch (err) {
+    liveLlm('failed', { error: err instanceof Error ? err.message : String(err) });
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+    if (activeLlmController === controller) activeLlmController = null;
+  }
+}
 
 /** Simple single-prompt call (for summarizer etc.) */
 export async function llmCall(prompt: string): Promise<string> {

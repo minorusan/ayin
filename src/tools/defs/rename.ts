@@ -1,5 +1,6 @@
 import type { Tool } from '../base.js';
 import { resolveAgainstCwd } from '../lib.js';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 import { RenameRefusal, formatPlan, renameSymbol } from '../rename/index.js';
 
 /**
@@ -32,17 +33,26 @@ export const tool: Tool = {
     { name: 'dry_run', type: 'string', description: '"true" to report the plan without writing anything', required: false },
   ],
   async execute(params) {
+    const trace = toolCallTrace();
+    trace.addEval({ key: 'refused', value: 0, condition: 'more', label: 'rename refused' });
+    trace.addEval({ key: 'failed', value: 0, condition: 'more', label: 'rename failed midway' });
     const symbol = String(params.symbol ?? '').trim();
     const to = String(params.to ?? '').trim();
     if (!symbol || !to) return 'Error: symbol and to required';
     const root = resolveAgainstCwd(String(params.path ?? '.').trim() || '.');
     const dryRun = String(params.dry_run ?? '').trim().toLowerCase() === 'true';
+    trace.set('dryRun', dryRun);
+    const phase = toolTrace('renameSymbol');
     try {
       const plan = renameSymbol({ symbol, to, root, dryRun });
+      phase.release();
       return formatPlan(plan, root, dryRun);
     } catch (e) {
+      phase.release({}, 'error');
       // A refusal is an ANSWER — an invalid identifier, a keyword, a collision — and reads as one. Anything
       // else is a real failure and keeps its message, because a rename that half-ran must say so.
+      if (e instanceof RenameRefusal) { trace.resource('refused', 1); trace.set('reason', e.message.slice(0, 80)); }
+      else trace.resource('failed', 1);
       if (e instanceof RenameRefusal) return `Refused: ${e.message}`;
       return `Error: rename failed — ${e instanceof Error ? e.message : String(e)}`;
     }

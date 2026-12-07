@@ -1,5 +1,6 @@
 import type { Tool } from '../base.js';
 import { corpusSearch } from '../../indulge/inject.js';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 
 /**
  * The PULL half of retrieval. `read_file` pushes what is known about a file; this is how the agent
@@ -25,6 +26,32 @@ export const tool: Tool = {
     if (!params.query?.trim()) return 'Error: query required';
     const asked = parseInt(params.limit || '3', 10);
     const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 8) : 3;
-    return await corpusSearch(process.cwd(), params.query, limit);
+    const phase = toolTrace('search');
+    let out: string;
+    try {
+      out = await corpusSearch(process.cwd(), params.query, limit);
+    } catch (e) {
+      phase.release({}, 'error');
+      throw e;
+    }
+    // corpusSearch returns text only: counts are read off its header line, `N of M chunk(s) match "q" [mode]`.
+    const m = /^(\d+) of (\d+) chunk\(s\) match .*\[(semantic|keyword)\]/m.exec(out);
+    const noCorpus = out.startsWith('No corpus for this repo');
+    const hits = m ? Number(m[1]) : 0;
+    try {
+      phase.set('mode', m ? m[3] : 'none');
+      phase.release({ hits });
+      const t = toolCallTrace();
+      t.set('corpus', process.cwd().split(/[\\/]/).pop() || '');
+      t.set('mode', m ? m[3] : 'none');
+      t.set('noCorpus', noCorpus);
+      t.resource('limit', limit);
+      t.resource('hits', hits);
+      t.resource('chunksReturned', hits);
+      if (m) t.resource('chunksTotal', Number(m[2]));
+      t.resource('chars', out.length);
+      t.addEval({ key: 'hits', value: 0, condition: 'equal', label: 'no corpus hits' });
+    } catch { /* tracing never throws into the tool */ }
+    return out;
   },
 };

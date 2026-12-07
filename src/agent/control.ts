@@ -3,6 +3,7 @@
  * running turn.
  */
 
+import { currentTrace } from '../trace.js';
 import { cancelActiveThinking } from '../connection.js';
 import { llmChat } from '../llm/manager.js';
 import { cancelActiveToolExecution } from '../tools.js';
@@ -122,6 +123,11 @@ export function drainQueuedMessages(): number {
 }
 
 export async function handleInterrupt(userInput: string, roundsSoFar: number): Promise<void> {
+  // The round and its turn say how they ended (`trace.ts` TraceStatus); the flags are cleared below.
+  const t = currentTrace();
+  const how = st.immediateCancel ? 'canceled' : 'interrupted';
+  t.status(how);
+  t.root().status(how);
   if (st.immediateCancel) {
     setAgentStatus('');
     addMessage('system', 'Cancelled.');

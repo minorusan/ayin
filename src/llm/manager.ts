@@ -24,6 +24,7 @@
  * in DIALECTS below. See docs/ARCHITECTURE.md "LLM manager & dialects".
  */
 
+import { structureToolHistory } from './tool-history.js';
 import { log } from '../log.js';
 import { getPrompt } from '../prompts.js';
 import { timed, takeLlmPurpose } from '../timing.js';
@@ -37,6 +38,7 @@ import { QwenDialect } from './dialects/qwen.js';
 import { narrateWait } from '../wait-narrator.js';
 import { llmProvider } from './select.js';
 import { laneTarget } from '../background.js';
+import { THINKING_MODE } from '../ui/headless.js';
 
 // Registered dialects, in match-priority order. The first whose matches() returns
 // true for the active model wins; DEFAULT is used until the model id is known.
@@ -527,6 +529,39 @@ export interface LlmChatOptions {
    * that wants prose or JSON must not be declaring tools at all.
    */
   declareTools?: boolean;
+  /**
+   * This round must end in a tool call. Passed to the provider as `toolChoice: 'required'` when the
+   * schemas are declared natively; a provider that cannot enforce it generates as usual.
+   */
+  requireToolCall?: boolean;
+  /**
+   * What retrieval put into this prompt (`indulge/inject.ts#pendingCorpusStats`). Recorded on the
+   * call's trace node as `ragChunks` / `ragChars` / `embedCalls` / `embedMs` (+ attr `embedModel`), so
+   * every generation in a trace says what RAG it carried — zeros included, which is a finding too.
+   */
+  embeddings?: { chunks: number; chars: number; retrieveMs: number; embedCalls: number; embedMs: number; embedModel: string };
+  /**
+   * Think before answering, and WHY. Absent = no thinking — the default for every call, because most
+   * calls are routine (a grep result, a file read, a sub-loop asking for JSON) and thinking there buys
+   * latency, not quality. The agent loop names the rounds that earn it (`agent/turn.ts`). The reason
+   * goes on the trace, so "when does ayin think" is answered by reading one attribute.
+   */
+  think?: ThinkReason;
+}
+
+/** The only reasons a call thinks. A new one is added here, on purpose, not passed as a free string. */
+export type ThinkReason = 'user-prompt' | 'full-view' | 'edit-failed';
+
+/**
+ * Should this call think — the one decision, made in one place. The caller's reason wins; then the two
+ * operator overrides that force it on every call (`--thinking`, and `AYIN_OLLAMA_THINK=1` for the native
+ * Ollama provider). Everything else is off.
+ */
+export function thinkFor(reason: ThinkReason | undefined, providerName: string): { on: boolean; why: string } {
+  if (reason) return { on: true, why: reason };
+  if (THINKING_MODE) return { on: true, why: 'forced: --thinking' };
+  if (providerName === 'ollama' && process.env.AYIN_OLLAMA_THINK === '1') return { on: true, why: 'forced: AYIN_OLLAMA_THINK=1' };
+  return { on: false, why: 'off' };
 }
 
 /**
@@ -765,14 +800,13 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
         await reg.loadTools();
         // The SAME list the prompt catalogue uses — a tool offered natively but hidden from the
         // prompt (or the reverse) is a contract the model cannot satisfy.
-        return reg.modelTools().map((t) => ({
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters.map((p) => ({ name: p.name, type: p.type, description: p.description, required: p.required })),
-        }));
+        return reg.modelToolSchemas();
       })()
     : undefined;
   const promptChars = messages.reduce((n, m) => n + m.content.length, 0);
+  // The server's input count includes the declared schemas; the ratio must divide like by like, or it
+  // is rejected as implausible and never calibrates. See `tools.ts#declaredSchemaChars`.
+  const ratioChars = promptChars + (tools ? JSON.stringify(tools).length : 0);
   const started = Date.now();
   span?.set('gen_ai.operation.name', 'chat');
   span?.set('gen_ai.system', provider.name);
@@ -780,15 +814,57 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
   span?.set('ayin.purpose', purpose);
   span?.set('ayin.tool_mode', declared ? 'native' : 'prompt');
   span?.input(messages);
+  span?.set('ayin.forced_tool_call', Boolean(opts.requireToolCall && declared));
+  span?.resource('messages', messages.length);
+  span?.resource('promptChars', promptChars);
+  if (tools) span?.resource('schemaChars', ratioChars - promptChars);
+  if (activeContextTokens() > 0) span?.resource('ctxTokens', activeContextTokens());
+  if (opts.embeddings) {
+    span?.resource('ragChunks', opts.embeddings.chunks);
+    span?.resource('ragChars', opts.embeddings.chars);
+    span?.resource('embedCalls', opts.embeddings.embedCalls);
+    span?.resource('embedMs', opts.embeddings.embedMs);
+    span?.resource('retrieveMs', opts.embeddings.retrieveMs);
+    if (opts.embeddings.embedModel) span?.set('ayin.embed_model', opts.embeddings.embedModel);
+  }
+  const think = thinkFor(opts.think, provider.name);
+  span?.set('ayin.think', think.on);
+  span?.set('ayin.think_reason', think.why);
+  if (think.on) log('INFO', 'llm_think', { why: think.why, purpose });
   if (effModelId) { span?.root().set('ayin.model', effModelId); span?.root().tag(effModelId); }
   span?.root().set('ayin.provider', provider.name);
   try {
     let reply = stripLeakedReasoning(await narrateWait('thinking', async () => {
-      const r = await provider.generate(messages, tools ? { tools } : undefined);
+      // Calls and results go out in their own roles when the runtime was handed the schemas; the
+      // window itself stays text. See `tool-history.ts`.
+      const wire = structureToolHistory(messages, tools);
+      const paired = wire.filter((m) => m.role === 'tool').length;
+      const recorded = messages.filter((m) => m.toolCall).length;
+      // `unpaired` is the number worth watching: calls whose result could not be proven beside them.
+      if (recorded) log('INFO', 'tool_history', { paired: String(paired), unpaired: String(recorded - paired), purpose });
+      const r = await provider.generate(wire, {
+        thinking: think.on,
+        ...(tools ? { tools, ...(opts.requireToolCall ? { toolChoice: 'required' as const } : {}) } : {}),
+      });
+      if (r.reasoning) {
+        span?.set('ayin.thinking', r.reasoning);
+        span?.resource('thinkingChars', r.reasoning.length);
+      }
+      if (r.thinkRefused) {
+        // Asked to think, refused, answered without: the trace must not say this round thought.
+        span?.set('ayin.think', false);
+        span?.set('ayin.think_refused', r.thinkRefused);
+        log('WARN', 'llm_think_refused', { why: think.why, purpose, error: r.thinkRefused.slice(0, 200) });
+      }
       if (r.usage) {
-        recordUsage(r.usage, purpose, promptChars);
+        // A lane is another model with another tokenizer and its own tool mode: its sample must not
+        // calibrate the foreground budget. Zero characters is below the ratio's floor, so it is skipped.
+        recordUsage(r.usage, purpose, lane ? 0 : ratioChars);
         span?.set('gen_ai.usage.input_tokens', r.usage.in);
         span?.set('gen_ai.usage.output_tokens', r.usage.out);
+        span?.resource('promptTokens', r.usage.in);
+        span?.resource('completionTokens', r.usage.out);
+        if (activeContextTokens() > 0) span?.resource('ctxUsedPct', Math.round((r.usage.in / activeContextTokens()) * 1000) / 10);
       }
       return r.content;
     }));
@@ -842,6 +918,7 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
       ms: Date.now() - started, toolMode: declared ? 'native' : 'prompt',
     });
     span?.output(reply);
+    span?.resource('replyChars', reply.length);
     return reply;
   } catch (err) {
     // A failed call is the one an observer most wants; reported, then rethrown unchanged.

@@ -176,6 +176,7 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
       span.input(params);
       const out = await tool.execute(params, ctx);
       span.output(out);
+      span.resource('outputChars', typeof out === 'string' ? out.length : JSON.stringify(out ?? '').length);
       if (name === 'finish' && typeof params.summary === 'string') span.root().output(params.summary);
       return out;
     }),
@@ -252,7 +253,13 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
     // Redundant is not empty. What the 30-glob session had was thirty DIFFERENT queries that each
     // came back with nothing, and that is what is counted here: replayed over 21 real sessions this
     // fires zero times, while thirty empty globs trip it a third of the way through the turn.
-    if (MUTATING_TOOLS.has(name) && !result.startsWith('Error:') && !result.startsWith('REFUSED')) turn.mutations++;
+    if (MUTATING_TOOLS.has(name) && !result.startsWith('Error:') && !result.startsWith('REFUSED')) { turn.mutations++; turn.fullViewsSinceEdit = 0; }
+    // A FAILED edit is the one worth thinking about: the model's picture of the file was wrong. A
+    // successful one is not — measured, thinking after a landed edit took 114 s and 13k characters to
+    // decide to read files it had already grepped.
+    if ((MUTATING_TOOLS.has(name) || name === 'prefab_edit') && result.startsWith('Error:')) {
+      turn.thinkNext = turn.thinkNext ?? 'edit-failed';
+    }
     const barren = result.startsWith('Error:') || result.trim().length < EMPTY_RESULT_CHARS;
     if (barren) {
       const n = (turn.toolBarrenCounts.get(name) ?? 0) + 1;
@@ -280,7 +287,7 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
     return 'return';
   }
 
-  drainQueuedMessages();
+  if (drainQueuedMessages() > 0) turn.thinkNext = 'user-prompt';
 
   /**
    * IN NATIVE MODE THE ASSISTANT TURN CARRIES NOTHING TO COPY.
@@ -299,7 +306,12 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
    */
   const nativeMode = toolMode() === 'native';
   if (nativeMode) {
-    if (textPrefix) pushToWindow('assistant', textPrefix);
+    // The call itself rides as DATA on the turn, never as text: `llm/tool-history.ts` sends it as a
+    // structured `tool_calls` entry, which is the model's trained shape and so teaches nothing wrong.
+    // A turn with no prose is still pushed — the call needs a turn to belong to — and is dropped at
+    // the door if its result is no longer beside it.
+    pushToWindow('assistant', textPrefix ?? '');
+    conversationWindow[conversationWindow.length - 1].toolCall = { name, params: params as Record<string, string> };
   } else {
     const callXml = renderToolCall({ name, params });
     pushToWindow('assistant', textPrefix ? `${textPrefix}\n\n${callXml}` : callXml);
@@ -392,7 +404,14 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
      *
      * Shaped as `{ path }` because that is all any consumer here reads.
      */
-    return finishTurn(turn, c, params, result);
+    const finishFlow = await finishTurn(turn, c, params, result);
+    // A held `finish` is answered with a tool response (the diff to confirm, the account to leave).
+    // That IS the result of this call, so it is recorded as one and goes out in the tool role beside it.
+    const answer = conversationWindow[conversationWindow.length - 1];
+    if (nativeMode && answer?.role === 'user' && !answer.toolResult && answer.content.startsWith('<tool_response>')) {
+      answer.toolResult = { name, head: '' };
+    }
+    return finishFlow;
   }
 
   // ONLY ON SUCCESS. A failed `str_replace` used to be recorded as a file this turn changed, so a
@@ -495,6 +514,7 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
     st.lostAtRound = round;
     st.lostWhy = lostWhyNow.why;
     pushToWindow('user', renderToolResult(echo ?? clipForWindow(result, undefined, artifactPath)));
+    if (nativeMode) conversationWindow[conversationWindow.length - 1].toolResult = { name, head: '' };
     // `continue roundLoop` for the same reason as the blocked-call clap above: this is the tool
     // loop, and the last word has to come from the model, not from the next call in the batch.
     if (askForLastWord(turn, round)) return 'continue';
@@ -505,7 +525,7 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
    * so the model sees what the call returned AND that it has now seen it several times.
    */
   const nudgeNote = lostWhyNow ? lostNudge(lostWhyNow.why) : '';
-  if (name === 'full_view' && echo === null && !result.startsWith('Error:')) turn.fullViewServed = true;
+  if (name === 'full_view' && echo === null && !result.startsWith('Error:')) { turn.fullViewServed = true; turn.thinkNext = 'full-view'; turn.fullViewsSinceEdit++; }
   const shaped = echo !== null
     ? { body: echo, suppressRepeatNote: true }
     : name === 'full_view'
@@ -520,6 +540,7 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
   }
   const repeatNote = shaped.suppressRepeatNote ? '' : (guard.note ?? '');
   pushToWindow('user', renderToolResult(resultHead + shaped.body + repeatNote + editMissNote + nudgeNote));
+  if (nativeMode) conversationWindow[conversationWindow.length - 1].toolResult = { name, head: resultHead };
   if (name === 'full_view' && echo === null) {
     for (const m of conversationWindow) m.pinned = false;
     conversationWindow[conversationWindow.length - 1].pinned = true;

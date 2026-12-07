@@ -28,6 +28,7 @@
     "check:background": "node tool/check-background.mjs",
     "check:explore": "node tool/check-explore.mjs",
     "check:watch": "node tool/check-watch.mjs",
+    "check:trace": "node tool/check-trace.mjs",
     "replay:record": "node tool/check-agent-replay.mjs record base",
     "check:replay": "node tool/check-agent-replay.mjs check base",
     "check:indulge": "node tool/check-indulge.mjs",
@@ -100,7 +101,8 @@
     "openai": "^7.4.0",
     "sharp": "^0.33.5",
     "undici": "^6.20.0",
-    "web-tree-sitter": "^0.25.10"
+    "web-tree-sitter": "^0.25.10",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/blessed": "^0.1.25",

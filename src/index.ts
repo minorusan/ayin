@@ -24,6 +24,13 @@ if (helpArg === '--help' || helpArg === '-h' || helpArg === 'help') {
   process.exit(runHelp(process.argv.slice(3)));
 }
 
+// `ayin trace` prints a JSON document meant for a file or a pipe, so it too must run before `app.ts`
+// paints the screen — otherwise `ayin trace > run.json` ends in terminal escape codes.
+if (helpArg === 'trace' && !process.argv.slice(3).some((a) => a === '--help' || a === '-h')) {
+  const { runTraceCli } = await import('./trace-cli.js');
+  process.exit(runTraceCli(process.argv.slice(3)));
+}
+
 /**
  * `ayin <subcommand> --help`, for the subcommands that never had one.
  *
@@ -60,7 +67,7 @@ if (NO_OWN_USAGE.has(helpArg ?? '')
 function rejectUnknownFlags(): void {
   const SUBCOMMANDS = new Set([
     'watch', 'unwatch', 'kill', 'indulge', 'launch', 'testrun', 'debug', 'diff', 'sprint', 'update',
-    'explain', 'version', 'help', 'sentinaile-supervisor', 'unity', 'chore',
+    'explain', 'version', 'help', 'sentinaile-supervisor', 'unity', 'chore', 'trace',
   ]);
   const args = process.argv.slice(2);
   if (args.length === 0) return;

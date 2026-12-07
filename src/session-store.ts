@@ -25,7 +25,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -411,4 +411,97 @@ export async function syncSession(
   } catch {
     /* checkpointing is best-effort — the append-only record is the durable truth */
   }
+}
+
+// ── the turn in flight ───────────────────────────────────────────────────────────────────────────
+
+/**
+ * THE TURN THAT WAS RUNNING WHEN THE PROCESS DIED.
+ *
+ * The checkpoint above is the conversation: prompts and answers. A turn is neither until it ends —
+ * it is tool calls and their results, and those lived only in memory. Kill the process at round 30 and
+ * a resume brought back what had been said two turns ago and nothing of the thirty rounds in progress;
+ * the work had to be found again from the prompt.
+ *
+ * So the window of the running turn is written here every round, atomically (temp + rename, so a kill
+ * mid-write leaves the previous round, never half a file), and REMOVED when the turn ends by any
+ * route the process survives. Its existence is therefore the signal: a journal on disk is a turn that
+ * was cut off. One file per session, beside its checkpoint.
+ */
+export interface TurnJournal {
+  version: string;
+  sessionId: string;
+  cwd: string;
+  goal: string;
+  round: number;
+  /** Who wrote it — a journal whose writer is still alive is a turn in progress, not an interrupted one. */
+  pid: number;
+  startedAt: string;
+  savedAt: string;
+  window: Array<Record<string, unknown> & { role: string; content: string }>;
+}
+
+function turnPath(id: string): string { return join(SESSIONS_DIR, `${id}.turn.json`); }
+
+export function saveTurnJournal(turn: Pick<TurnJournal, 'cwd' | 'goal' | 'round' | 'startedAt' | 'window'>): void {
+  const id = sessionId;
+  if (!id) return;
+  try {
+    mkdirSync(SESSIONS_DIR, { recursive: true });
+    const payload: TurnJournal = { version: VERSION, sessionId: id, pid: process.pid, savedAt: new Date().toISOString(), ...turn };
+    const tmp = `${turnPath(id)}.tmp`;
+    writeFileSync(tmp, JSON.stringify(payload));
+    renameSync(tmp, turnPath(id));
+  } catch {
+    /* best-effort, like the checkpoint: a full disk must not end the turn it is trying to protect */
+  }
+}
+
+/** The turn ended and the process lived to say so. `id` defaults to the current session. */
+export function clearTurnJournal(id: string | null = sessionId): void {
+  if (!id) return;
+  try { rmSync(turnPath(id), { force: true }); } catch { /* already gone */ }
+}
+
+function readJournal(path: string): TurnJournal | null {
+  try {
+    const j = JSON.parse(readFileSync(path, 'utf8')) as Partial<TurnJournal>;
+    if (typeof j.goal !== 'string' || !Array.isArray(j.window) || typeof j.sessionId !== 'string') return null;
+    return j as TurnJournal;
+  } catch {
+    return null; // unreadable is "nothing to resume", never a reason to fail a start
+  }
+}
+
+export function loadTurnJournal(idOrPrefix: string): TurnJournal | null {
+  const id = resolveSessionId(idOrPrefix) ?? idOrPrefix;
+  return existsSync(turnPath(id)) ? readJournal(turnPath(id)) : null;
+}
+
+function alive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; }
+}
+
+/** Old enough that the tree has moved on: past this a journal is history, not a turn to pick up. */
+export const TURN_RESUME_MAX_AGE_MS = 60 * 60_000;
+
+/**
+ * An interrupted turn for THIS directory and THIS request, or null. Deliberately narrow, because the
+ * caller resumes without asking: same working directory, the same prompt verbatim, a writer that is
+ * dead, and recent. Anything else is somebody else's turn or yesterday's.
+ */
+export function findInterruptedTurn(cwd: string, goal: string, maxAgeMs = TURN_RESUME_MAX_AGE_MS): TurnJournal | null {
+  let best: TurnJournal | null = null;
+  let names: string[] = [];
+  try { names = readdirSync(SESSIONS_DIR).filter((n) => n.endsWith('.turn.json')); } catch { return null; }
+  for (const name of names) {
+    const j = readJournal(join(SESSIONS_DIR, name));
+    if (!j || j.cwd !== cwd || j.goal !== goal || j.window.length === 0) continue;
+    if (alive(j.pid)) continue;
+    const age = Date.now() - Date.parse(j.savedAt);
+    if (!(age >= 0 && age <= maxAgeMs)) continue;
+    if (!best || Date.parse(j.savedAt) > Date.parse(best.savedAt)) best = j;
+  }
+  return best;
 }

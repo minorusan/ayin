@@ -13,7 +13,8 @@
  * ayin a tool has no bundle and cannot run. That is intended; tools are ayin's tools.
  */
 
-import type { ToolPrompts as PromptBundle } from './runtime.js';
+import type { ToolPrompts as PromptBundle, ToolTrace, ToolTraceOptions } from './runtime.js';
+import { toolCallTrace, toolTrace } from './runtime.js';
 
 /**
  * What a tool is handed so it can narrate and be stopped.
@@ -185,6 +186,19 @@ export abstract class BaseTool implements Tool {
       );
     }
     return this.#prompts.get(id, vars);
+  }
+
+  /**
+   * Trace a phase of this call (`trace.ts`, through the runtime delegate). Nests under the call's own
+   * node; release it when the phase ends. Module tools call `toolTrace` from `runtime.ts` — the same door.
+   */
+  protected trace(name: string, opts?: ToolTraceOptions): ToolTrace {
+    return toolTrace(name, opts);
+  }
+
+  /** This call's own node: its resources, counts and evals. The host opens and closes it. */
+  protected traceCall(): ToolTrace {
+    return toolCallTrace();
   }
 
   /** Whether this tool has a given prompt available locally. */

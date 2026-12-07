@@ -6,6 +6,7 @@ import { gateWrite } from '../../entangle/index.js';
 import { noteEdit, readBackAfter, requireRead } from '../readGuard.js';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { toolCallTrace } from '../runtime.js';
 
 const PROMPTS_FILE = join(homedir(), '.ayin-cli', 'prompts.json');
 
@@ -18,12 +19,21 @@ export const tool: Tool = {
       { name: 'content', type: 'string', description: 'Complete file content to write', required: true },
     ],
     async execute(params) {
-      if (!params.path || params.content === undefined) return 'Error: path and content required';
+      const trace = toolCallTrace();
+      trace.addEval({ key: 'refused', value: 0, condition: 'more', label: 'write refused' });
+      trace.addEval({ key: 'linesRemoved', value: 50, condition: 'more', label: 'large overwrite shrink' });
+      if (!params.path || params.content === undefined) {
+        trace.resource('refused', 1);
+        trace.set('reason', 'missingParams');
+        return 'Error: path and content required';
+      }
       if (params.path === PROMPTS_FILE) {
         try {
           JSON.parse(params.content);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          trace.resource('refused', 1);
+          trace.set('reason', 'invalidJson');
           return `Error: refusing to write invalid JSON to ${PROMPTS_FILE}: ${message}`;
         }
       }
@@ -31,7 +41,11 @@ export const tool: Tool = {
       // turn rather than being denied-and-retried — a denial invites the workaround (rename it, move it,
       // inline it into a 200-line method), which is the exact behaviour the gate exists to prevent.
       const stop = await gateWrite(params.path, params.content);
-      if (stop) return stop;
+      if (stop) {
+        trace.resource('refused', 1);
+        trace.set('reason', 'entangleGate');
+        return stop;
+      }
       /**
        * READ BEFORE OVERWRITE. Creating a file needs no read — there is nothing to have read — but
        * replacing one does, and `whole: true` demands the WHOLE file was seen, because that is what is
@@ -39,7 +53,11 @@ export const tool: Tool = {
        * fact: a file regenerated from a partial read silently loses whatever was never returned.
        */
       const guard = requireRead(params.path, 'write_file', { whole: true });
-      if (guard) return guard;
+      if (guard) {
+        trace.resource('refused', 1);
+        trace.set('reason', 'readGuard');
+        return guard;
+      }
       const existed = existsSync(params.path);
       const before = existed ? readFileSync(params.path, 'utf-8') : '';
       mkdirSync(dirname(params.path), { recursive: true });
@@ -63,6 +81,13 @@ export const tool: Tool = {
       // land as asked. Reported on both paths — a create that produced nothing is the failure mode that
       // matters most, since there is no previous content to notice missing.
       const back = readBackAfter(params.path, content);
+      trace.resource('bytes', Buffer.byteLength(content));
+      trace.resource('lines', content.split('\n').length);
+      trace.resource('created', existed ? 0 : 1);
+      if (!back.ok) {
+        trace.resource('readBackFailed', 1);
+        trace.addEval({ key: 'readBackFailed', value: 0, condition: 'more', label: 'write did not land' });
+      }
       if (!back.ok) return `Error: write_file wrote ${params.path} but the ${back.note}`;
       const diff = buildUnifiedDiff(params.path, before, content);
       noteEdit(params.path, diff);
@@ -74,6 +99,8 @@ export const tool: Tool = {
       const oldLines = before.split('\n').length;
       const newLines = content.split('\n').length;
       const shrank = oldLines >= 20 && newLines < oldLines * 0.6;
+      trace.resource('linesRemoved', Math.max(0, oldLines - newLines));
+      trace.resource('linesAdded', Math.max(0, newLines - oldLines));
       const banner = shrank
         ? `OVERWROTE ${params.path}: ${oldLines} lines → ${newLines}. That is ${oldLines - newLines} lines GONE — ` +
           `if you regenerated this file from memory rather than editing it, restore the missing part or use str_replace instead.`

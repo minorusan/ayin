@@ -33,7 +33,7 @@ The transport under the two *contract-shaped* providers (`direct`, `resource`). 
 HTTP contract, so almost anything can serve it:
 
 ```
-POST /api/generate   { messages, temperature?, thinking?, images? }  ->  { content, reasoning? }
+POST /api/generate   { messages, temperature?, think?, images? }  ->  { content, thinking? }
 GET  /api/status     ->  { ok: true, model }
 ```
 
@@ -46,7 +46,40 @@ The endpoint is resolved by `llmBaseUrl()` in priority order: **`AYIN_MODEL_URL`
 > systemd unit, a CI file — has to name `AYIN_MODEL_URL`.
 
 Transport details: retries on transient errors, a long timeout (coder models can think for minutes),
-and image attach for vision turns. See [`SETUP.md`](../SETUP.md) for the ways to stand up an endpoint.
+and image attach for vision turns.
+
+**Thinking is decided per call, never globally.** `think: true` is sent only on a call whose caller
+passed a reason (`LlmChatOptions.think`, a `ThinkReason`); everything else omits the field, which the
+endpoint reads as off. `llm/manager.ts#thinkFor` is the one decision: the caller's reason, else the
+operator overrides `--thinking` (every call) and `AYIN_OLLAMA_THINK=1` (native Ollama), else off. The
+agent loop thinks on exactly three kinds of round (`turn.thinkNext`, consumed by the next call):
+`user-prompt` — the first round of a turn, and the round after a queued operator message is drained;
+`full-view` — the round that reads a `full_view` / call-of-truth sheet; `edit-failed` — the round that
+reads a FAILED `str_replace` / `write_file` / `prefab_edit` (measured: thinking after a landed edit cost
+114 s and 13k characters to decide to re-read files already grepped, so a success does not think). Greps, reads, tool follow-ups and every
+sub-call (explore, QA, triage, summaries) do not think. The forced-tool-call route
+(`/v1/chat/completions`) cannot think, so a thinking round skips it.
+
+The reply's `thinking` (or the older `reasoning`) is kept apart from `content` and never fed back as
+history. An endpoint that cannot think on the active preset answers **400** naming the preset or
+model; the transport re-sends the same request at once without `think` (not a retry attempt), and the
+call is traced as refused, so a turn never dies over an upgrade and the trace never claims a thought
+that did not happen.
+
+**On the trace** every generation carries `ayin.think` (true/false) and `ayin.think_reason`
+(`user-prompt` · `full-view` · `edit-failed` · `forced: …` · `off`), plus `ayin.thinking` (the text) and
+`thinkingChars` when the model returned one, and `ayin.think_refused` when the endpoint said no. The
+round node carries `think`. The summary counts `thinking` by reason and `thinkRefused`; the HTML viewer
+shows a "thinking calls" stat, a "thought on" line, a 🧠 badge on each round and generation that
+thought, and the thinking text in the node's detail.
+
+**Readable bodies in the HTML trace** (`trace-html.ts#humanize`, at render time in Node, with the `yaml`
+package). A JSON input or output is shown as YAML: no braces or quotes, a multi-line string as an indented
+block instead of `
+` escapes, and JSON nested inside a string (a tool's params) unpacked rather than
+escaped twice. A model call's message list is a conversation with a header per role. Keys and role headers
+are coloured in the page; event data reads `key=value · key=value`. The page still needs no library and
+no network; the `.jsonl` stays the raw source. See [`SETUP.md`](../SETUP.md) for the ways to stand up an endpoint.
 
 ### Preflight — no model, no TUI (`src/preflight.ts`, `src/index.ts`)
 
@@ -656,6 +689,19 @@ the budget reaches for. Gate: `npm run check:window` asserts that a window which
 all (the starvation bug), and that one which does not is cut oldest-first, stops early, and spares the
 tail.
 
+**Eviction is written back too.** `trimToContext` overshoots on purpose (down to 70% of the budget) so
+the rounds after it append to an unchanged prefix. It is a pure function over the message list, and
+`buildMessages` used to return its result without touching `conversationWindow` — so the next round
+rebuilt from the whole window, was over budget again, and cut at a later message. Reproduced on a 16k
+window growing one exchange per round: the first kept message moved in 11 of 11 rounds, a full
+re-prefill each time. `buildMessages` now removes from the window exactly the messages the trim dropped — but only when the
+window size is known: against the conservative fallback the trim still shapes that one prompt and
+persists nothing, because a guess must not destroy history a larger model had room for.
+The price is the one compression already pays: what is evicted is gone, so switching to a larger model
+later does not bring it back. Gate: `npm run check:gates` fills a window past the budget and asserts the
+next round only appends — when an endpoint reports the window. With none reachable that assertion is
+skipped, since nothing is persisted against a guess.
+
 #### The calls already made are in the prompt, always
 
 Nothing carried them. `recordTool` and `transcribeTool` both write to disk — for the operator and the QA
@@ -686,6 +732,15 @@ all, so its ratio collapses toward zero and is thrown away rather than clamped. 
 required before it is trusted, and it resets with the provider *and* the model, because a different
 tokenizer is a different number.
 
+**Native tool schemas are counted.** They travel beside `messages`, not in them, so they were in the
+server's token count and in none of ayin's character counts. Two consequences: the ratio came out near
+2.1 on every native call and was rejected as implausible (365 rejections against one calibrated session
+in the local logs), leaving the budget on its fallback for good; and the window budget overspent by the
+schemas' size. `tools.ts#modelToolSchemas` is now the one shape the request sends and
+`declaredSchemaChars()` measures: the ratio divides messages + schemas by the server's count, and
+`compressOldest` / `trimToContext` reserve the schemas' tokens. Zero in prompt mode, where the catalogue
+is inside the system message already.
+
 #### What the prompt is MADE of — `prompt_coverage`
 
 `llm_usage` reports the prompt's exact size (`prompt_eval_count`) after the call, which answers "how
@@ -695,6 +750,7 @@ stayed there for ten more rounds with **42,000 tokens of the window unused** —
 at all, because nothing logged a subtraction.
 
 So `buildMessages` emits one `prompt_coverage` per round: `prefixEst`, `historyEst`, `volatileEst`,
+`schemaEst` (the native tool schemas, included in the total and the headroom),
 the message count, how many were masked, `dropped` — characters destroyed in the window by the
 masking, which writes its truncation back and is therefore permanent — and the headroom left. Joined
 to the `llm_usage` for the same round, the exact total sits beside the breakdown; `round` is on both
@@ -751,6 +807,36 @@ the decision was read from two places:
 
 `check:gates` now pins both halves: the expression must read `toolMode()`, and `provider.tools` must
 not appear near it.
+
+### Tool calls and results go out in their own roles (`llm/tool-history.ts`)
+
+On a runtime that takes tool schemas, the history used to contradict them. The loop is text: a call was
+kept as `<function=…>` in an assistant turn — later removed from native mode altogether, because the
+model imitated whatever described a call — and its result went back as a **`user`** message wrapped in
+`<tool_response>`. So a native session's history was a run of user turns: the question, a result, a
+result, a note, with no assistant turn between them and nothing saying which call a result answered
+but a `name(params) →` label inside the text.
+
+Probed on a live endpoint with one exchange sent both ways: the result as `role: "tool"` after a
+structured call was read as the answer (315 prompt tokens, against 340 as text). The same result with
+no call before it was ignored, and the model called the tool again.
+
+So in native mode `dispatch.ts` records the call as **data** on the assistant turn (`Message.toolCall`)
+and marks the result (`Message.toolResult`); the window text is otherwise what it was, so compression,
+dedupe and eviction are unchanged. `structureToolHistory` runs once, in `llmChatInner`, and turns each
+proven pair into an assistant message with `toolCalls` plus a `tool` message carrying the call id. The
+three native providers map that to their wire shape — Ollama and the resource gateway `tool_calls` /
+`tool_name`, OpenAI `tool_calls` / `tool_call_id`. The text contract never sees any of it.
+
+**Only a proven pair is converted.** A result whose call was evicted stays user text with its label; a
+call whose result is gone is not sent; a harness note written as a tool response stays a user message.
+An unpaired `tool` message is an API error on one provider and silently ignored on another, so what
+cannot be proven is sent exactly as before. `tool_history` logs `paired` and `unpaired` per request —
+`unpaired` climbing is the number to watch. Call ids are a hash of the call plus its ordinal, so they
+are the same bytes every round and the prefix cache still matches. Gate: `npm run check:parser`.
+
+Not changed: harness nudges and the `<session-context>` block are still `user` turns, and a reply that
+made three calls is still three assistant/tool pairs rather than one assistant turn with three calls.
 
 ### "Does this call have tools" and "did the schemas go to the runtime" are different questions
 
@@ -862,7 +948,14 @@ model narrows it (a read with offset/limit or around=, structure then expand_met
 asks again, which is how a 60k-token file becomes the three pieces that matter. The reply to a full view is
 exempt from the diagnosis handover for that one round, because it is by construction a diagnosis followed
 by the edit. The handover itself fires only on a finding stated with no tool call in the same reply; a
-finding followed by calls is work in progress, and the calls run. The newest full view is **pinned**: the
+finding followed by calls is work in progress, and the calls run. The child is told to implement every
+change the brief calls planned or pending, and to audit only a brief that names no change
+(`prompts/ayin/handoverImplement.txt`) — measured, the older "it may be a verbatim solution answer" wording
+made a child audit a brief listing four unwritten edits, write nothing for 251 s, and leave the parent to
+re-read for 14 rounds. What the parent hears back is decided by git, not by the child's prose: the dirty
+files are hashed before and after, and the parent gets either the files that changed
+(`handoverResult.txt`) or "NOTHING was written — make the changes now, without re-reading"
+(`handoverNothingWritten.txt`). Outside a git repository the change list says it cannot know. The newest full view is **pinned**: the
 window's compression, dedupe, eviction and message cap all pass over it, and only the next full view
 replaces it — measured, an unpinned view was compressed to a stub seven rounds after it was fetched and
 the model spent the next eight rounds re-reading what it had asked for. An echo refusal (the same bytes
@@ -891,7 +984,8 @@ assistant turn (`Message.continues`) with the `<session-context>` block placed b
 endpoint resumes mid-sentence, in the measured probe straight into the tool call. Nothing is added to
 the window. A continuation that brings a call is merged into that assistant message; one that brings
 only prose is popped, and the verify turn repeats within its budget. At most 4 verify turns per turn;
-past that the tool-less reply falls to the discard below.
+past that the tool-less reply is answered with the no-call note (see "A reply with no call is answered,
+never discarded").
 
 It replaces the progress judge: a side call asking for a JSON verdict every 5 tool calls, which a
 tool-calling model answered with a tool call. Measured on six SWE-rebench tasks with qwen3.8:27b, every
@@ -941,6 +1035,78 @@ a repeat task, four consecutive rounds of unparsed `finish(summary=…)`, then o
 `<parameter=summary="…")` blending the two instructions, then three of `<parameter name=summary>` — ten
 rounds to end a four-round task. Naming the parameters instead of showing a call shape ended it: zero
 unparsed calls over four runs. A prompt may not spell a call in a syntax the runtime cannot read.
+
+### A reply with no call is answered, never discarded (`agent/no-call.ts`)
+
+A text-only reply mid-work used to be **discarded**: nothing was pushed and the next round rebuilt from
+the same history. The same input produces the same output, so it looped — one recorded run threw away
+245 rounds in a row — and the restart in `lost.ts` existed largely to break the loop the discard made.
+
+Now the reply is kept and answered with one fixed note (`prompts/ayin/noCallMade.txt`): nothing ran,
+this is attempt N in a row, what the turn has changed so far, call a tool or `finish`. The model sees
+its own words and a number that moves, so the next prompt is never the one that just failed. It does
+not accumulate, which was the discard's one sound argument (narration in context predicts more
+narration): a second attempt **replaces** the first while it is still the tail of the window, so at
+most one failed reply is ever in view and only the tail moves. The idle-round detector still counts
+these rounds and still ends a turn that will not act.
+
+**Headless asks none of the prose questions.** Nobody reads a reply there and only `finish` ends the
+turn, so whether the text promises, defers or claims an edit changed nothing about what happened next —
+yet each classifier had its own nudge wording, and `stoppedShort` could spend a model call deciding.
+In headless every no-call reply now goes straight to the note above (the verify turn and the design
+adoption check, which read state rather than prose, are unchanged). Interactive sessions keep the
+classifiers: there a prose reply is a legitimate answer, so something still has to tell an answer from
+a promise. Headless rounds are additionally forced to be a call where the endpoint can enforce it — see
+the next section.
+
+### Headless, a round is a call (`connection.ts#llmChatRequired`)
+
+`/api/generate` has nowhere to say "a tool call, not prose", and that gap is what the no-call machinery
+exists to cover. The endpoint's OpenAI-compatible route can say it: `POST /v1/chat/completions` with
+`tool_choice: "required"` decodes exactly one call to a listed tool, or fails the request saying why.
+
+So a headless main round asks for one (`LlmChatOptions.requireToolCall` → `GenerateOptions.toolChoice`),
+and the resource provider sends that round to the endpoint's OpenAI-compatible base, in the OpenAI
+message shape (`tool-history.ts#toOpenAiMessage`). That base is resolved by `llmChatBaseUrl()`:
+**`AYIN_LLM_CHAT_URL`** env → `llmChatUrl` (`/set llm-chat-url …`) → `<llmUrl>/v1`. It is its own
+setting because a gateway may serve that surface on another port than `/api/generate`; ayin appends
+`/chat/completions`, as an SDK would. Not on the rounds where the harness has just
+asked for prose — the last word, the verification account, the diagnosis brief — nor on the verify turn
+and its continuation, where ids in plain text are a valid reply. Interactive rounds are not forced: a
+prose reply is a legitimate answer there.
+
+**Forcing is an upgrade, never a new way for a turn to die.** The round falls back to ordinary
+generation when the route is absent (a 404, remembered for the process so it is asked once), when an
+image is waiting (only `/api/generate` carries images), or when the server could not form a call and
+returned an error. A cancel is the exception: it is rethrown, not routed around. What comes back from
+the fallback may be prose, and the no-call note handles it as before.
+
+Known gaps: the `/v1` request carries none of `/api/generate`'s `priority`, `owner` or `requestId`, and
+no `thinking` flag; and a turn that alternates between the two routes is rendered by two templates, so
+the server's prefix cache may miss on the switch.
+
+### The turn in flight is on disk (`agent/journal.ts`, `session-store.ts`)
+
+The session checkpoint holds prompts and answers. A running turn is neither — it is tool calls and
+results, and those lived only in memory, so a kill at round 30 lost thirty rounds of work.
+
+Every round, before the model is called, the turn's window is written to
+`~/.ayin-cli/sessions/<id>.turn.json` (temp + rename, so a kill mid-write leaves the previous round),
+with the request, the round and the writer's pid. It is **removed on every exit the process
+survives** — finished, refused, interrupted, errored — so a journal on disk means a turn that was cut
+off.
+
+- **Headless picks it up by itself.** A `-p` run finds a journal for the same directory and the same
+  prompt verbatim, whose writer is dead, saved within the hour, restores that window and continues from
+  its last round without re-asking the question. Measured: a three-read task killed during round 3
+  resumed with five messages restored and made only the one remaining read. Top level only — a
+  subagent's task text repeats across parents.
+- **`/resume` restores it and says so.** The interrupted turn's window comes back whole, the operator
+  is told which request was cut off and at which round, and nothing runs until they reply.
+
+What is not restored: the call ledger, the evidence block and the per-turn counters start empty, and a
+tool that was executing when the process died is not re-run — the model sees the window as of the last
+completed round and decides.
 
 ## sentinaile — a standing instruction, carried out on a schedule
 
@@ -1310,6 +1476,13 @@ package names must be snake_case; `new-app` otherwise; `-2`, `-3`… if taken) a
 offer it to the user, using the app's name if the user gave one. A `dir` that does not exist is created
 (one level only: a missing parent is an error, being far likelier a typo), and removed again if the
 call is then refused for lacking a type, so a refusal leaves no empty folder behind.
+
+**`dir` is where it writes, inside a repository too.** Detection resolves its root through
+`git rev-parse --show-toplevel`, so `dir=app` in a checkout used to come back as the checkout's root:
+the emptiness check asked about `app/`, found it empty, and the executor then wrote the whole project
+across the enclosing repo (measured: a Flutter tree at the repo root, `app/` left empty). The tool now
+sets `ProjectContext.root` to `dir` itself, and detection's own greenfield verdict counts only when its
+root IS `dir`. The git guards are unchanged: inside an enclosing repo nothing is `git init`ed or committed.
 
 **And it is the door to a new app, not one option among several.** Measured on a real session: asked to
 "start with scaffolding … an empty dashboard with a settings button", a model with `scaffold` in its
@@ -1722,8 +1895,9 @@ the work and the scaffold IS its first act) and on the plan path only **after** 
 #### A question's answer is not "no tool call while working"
 
 Before any of this, a text-only reply after calls have run opens the verify turn (see "The verify turn
-and the call of truth" above); what follows applies once its budget is spent. The round loop discards a
-text-only reply when a tool has already run this turn, on the grounds that narrating is not working.
+and the call of truth" above); what follows applies once its budget is spent. The round loop refuses a
+text-only reply as an answer when a tool has already run this turn (it is kept and answered with the
+no-call note — it used to be discarded), on the grounds that narrating is not working.
 That rule was earned — six of six empty-patch runs ended on a narrated intention — and its proxy is
 "did a tool run?".
 
@@ -1741,8 +1915,8 @@ classified, so the hatch would answer "not a promise" for everything and decide 
 
 | the reply | what happens |
 |---|---|
-| a promise as its last sentence | discarded, as before |
-| a direction with no concrete anchor | discarded, as before |
+| a promise as its last sentence | not an answer — the no-call note |
+| a direction with no concrete anchor | not an answer — the no-call note |
 | anything else | it is the answer — shown, not thrown away |
 
 **The promise test here is STRICTER than the nudge's**, and that cost a session to learn.
@@ -1770,7 +1944,16 @@ matched it. Pinned by `npm run check:announced`, which asserts the misses and th
 request under `planToggledMinChars`) — and null counts as ANSWERING, not as build: reading it as build
 discarded correct answers until the clap fired. So in practice nearly every turn goes through
 `reportsRatherThanPromises`, and its promise test is what decides whether prose after tool calls ends
-the turn. The
+the turn.
+
+**When triage is null, the operator's message decides** (`agent/turn-kind.ts`, logged as `turn_kind`).
+`reportsRatherThanPromises` lets a promise through when something concrete precedes it, which is right
+for a finding with a closing note and wrong for an edit request: measured on one bug-fix task, five of
+six turns ended on "… `Keys.cs` … Let me do all three edits now." and the operator had to type "go on"
+each time. So a message with an edit verb that is not a question counts as `build`; a bare continuation
+("go on", "continue") inherits the previous turn's kind; anything else stays answering. On a build turn
+a bare promise is also answered with the no-call note when NO tool has run yet — the one announced-nudge
+per turn used to be the only thing standing there. The
 turn that WORKS an approved investigation sets it from the pending record, since triage does not run
 on that turn. **Headless is unchanged**: prose is never an exit there, and this only decides whether
 the reply is seen on its way back round to `finish()`.
@@ -3466,7 +3649,18 @@ Why this and not more skeptic pass: the skeptic grants a reserve of *rounds* and
 go make an observation. That is right when an edit has just landed. It is wrong at the door, because a
 licence to act is exactly what the failure mode abuses — 13989 answered it by running one verification
 command 28 times. This is one message, `diffReviewShown` only ever goes true, and it cannot recurse.
-Skipped entirely when nothing changed; the empty-handed exit has its own account.
+Skipped entirely when nothing changed; the empty-handed exit has its own account. **Also skipped when it
+cannot find anything** (`diff_review_skipped`): every check is about a change the model has not seen as a
+diff, so when every changed file was landed by `str_replace` / `write_file` this run (each already
+returned to the model as its own diff, `tree.ts#ayinWrote`) and none is a test path, the review would
+be a ~45 s round repeating what was shown — measured four of four runs answered it with an unchanged
+second `finish`. A file written by `bash` (a scratch script), or any test file, still brings it back.
+The text is `prompts/ayin/diffReview.txt`.
+
+**Two full views between edits** (`admit.ts`, `FULL_VIEWS_PER_EDIT`). A third `full_view` with no landed
+edit since the last two is refused with `prompts/ayin/fullViewLimit.txt` — edit from the pinned view, or
+read the one missing piece narrowly. Measured: models answered a full view with another, each a ~50 s
+thinking round over material already in hand. Any landed `str_replace` / `write_file` resets the count.
 
 ## Tool-call format & parser (`parser.ts`)
 
@@ -5506,6 +5700,24 @@ tree knows about the internals). Design rules:
   furniture (the `▸` header, the `╰` footer, the omission note, and a `!command` card's `$`/✓ lines) is
   never folded, because hiding the note would take the `Ctrl+O` hint away with the output it points at.
   Unfolding restores each card's budget, not the full output — that is still `Ctrl+O`.
+- **The edit card** (`renderDiffCard`, `widgets/chat.ts`; `write_file`, `str_replace`, `prefab_edit`). One
+  header — `± <path>  added N lines, removed M lines` — then every line NUMBERED (the new file's number for
+  context and additions, the old file's for deletions), additions and deletions on a solid green / red band
+  padded to one width, and `⋮ <enclosing declaration>` between hunks. The `diff --git`, `---`/`+++` and
+  `@@` lines are parsed, not painted. Measured on a real `str_replace`: the old card painted the long
+  `diff --git a/… b/…` line on a coloured bar that `wrapPre` cut mid-tag, and the 5-line fold spent all five
+  lines on that bar, the `@@` and the three leading context lines — it showed the context and hid the
+  change. Now a diff card folds at 24 body lines, not 5, and is wrapped by `wrapTagged`, which counts only
+  painted cells, reopens the open tags after a cut, and continues a code line under its own code column so a
+  band stays a band. Above 60 rows the card keeps 44 from the head and 12 from the tail and says how many it
+  cut; the producer (`buildUnifiedDiff`, 3 lines of context, 160-line cap) is unchanged.
+- **Colour depth** (`ui/screen.ts`). A green / red band only survives if blessed emits it. Two defaults
+  painted every diff line cyan on black: its hex→palette match cache is populated while the palette is
+  still being built (241 of 249 entries wrong — `#005f00` came back as black), and on Windows it assumes
+  the 8-colour `windows-ansi` terminal. The cache is emptied before the screen exists, and the screen runs
+  at 256 colours on Windows, under `COLORTERM=truecolor|24bit`, or with a `*256color` TERM;
+  `AYIN_COLORS=8|16|256` overrides. Diff colours are xterm-256 palette entries (22 / 52 bands, white text,
+  grey context) that stay green / red / neutral at 256, 16 and 8 colours.
 - **Gate cards** (`formatGateCardForChat`). A QA verdict and plan mode's notices use the same gutter and
   footer as a tool result, coloured by outcome. They were plain `system` lines, which gave a three-pass
   review of the user's work the same visual weight as `[Loop detected]` noise. The gate emits a
@@ -5780,9 +5992,91 @@ Read-only tools (`read_file`, `grep`, `find_files`, `explore`, `status`) are aut
 allow all / allow-all-with-prefix / deny). **Headless mode auto-approves** so unattended runs
 can finish — see the warning in `SETUP.md`.
 
-## Tracing (`trace.ts`) — OpenTelemetry out, one door
+## Tracing (`trace.ts`) — one tree per session, on disk; OpenTelemetry out when asked
 
-Off unless `AYIN_TRACE=on`, or the launch flag `-t` / `--trace` (`index.ts` sets `AYIN_TRACE=on` in the
+**The API.** A trace is a node with a start and a release:
+
+    const t = trace('round', { round });   // opens under the CURRENT trace, else the session root
+    t.count('nudge.deferral');             // counters; t.resource('promptTokens', n) for quantities
+    t.release({ bytes: 1234 });            // closes it; `ms` is injected into the resources
+
+`inSpan(kind, name, fn)` is the callback form: current for everything `fn` awaits, released when it
+settles. `t.run(fn)` makes a node current for `fn`; `t.enter()` makes it current for the rest of the
+calling async function (after its first `await`), for a region with many exits — the round loop uses it
+because its body leaves by labeled `break`/`continue`/`return`. `release` is idempotent and hands
+currency back to the parent. Tree: `session` → `agent-turn` → `round` → generation / tool → (a tool's
+own model calls).
+
+**Collection only.** `trace.ts` records data and renders nothing; presentation is a reader's job. The
+options a node takes are data for that reader: `trace(name, { attrs, kind, emoji, color, evals })`.
+An eval is `{ key, value, condition: ECondition.Less | Equal | More, label? }`, judged at release
+against the node's resources, then counts, then numeric attrs. It describes the BAD case — flagged when
+the condition holds — and its verdict (`actual`, `flagged`) is written with it; a key never measured is
+`actual: null`, never a pass. Defaults per name or kind (`setDefaultEvals` replaces them): a turn over 30
+rounds or with any nudge, refusal, loop-detector ending or logged error; a round with a no-call reply, a
+nudge, a refusal, a skipped duplicate or a re-asked reply; a model call over 120 s, over 100k prompt
+tokens, over 90% of the window, or empty; an embedding over 3 s; an explicit search that found nothing;
+a tool over 60 s — plus each tool's own (`toolCallTrace().addEval`).
+Counts feeding them: a parent counts its children (`round`, `generation`, `tool`), and log lines feed
+`warn` / `error` and the guard categories below. Every node ends with a `status`: `ok`, `error`,
+`canceled` (AbortError, or an immediate cancel), `interrupted` (the operator interrupted the turn),
+`exited` (closed by a graceful exit while open — headless leaves through `process.exit`), and, decided
+at export for a node with no close record, `running` (writer alive) or `killed` (writer gone). The exit
+path finishes the write already in flight, appending only the bytes that did not land.
+
+**What each node carries.**
+- *Round* (`agent/turn.ts`, `agent/prompt.ts`): `estTokens`, `prefixEst`, `historyEst`, `volatileEst`,
+  `schemaEst`, `windowMsgs`, `masked`, `usedPct`; after the reply `toolCalls`, `replyChars` and attr
+  `reply` (the tools called, or `prose`).
+- *Model call* (`llm/manager.ts`, kind `generation`): `promptTokens`, `completionTokens`, `ctxUsedPct`,
+  `messages`, `promptChars`, `schemaChars`, `ctxTokens`, `replyChars`, attrs model / provider / purpose /
+  tool mode / `ayin.forced_tool_call`. The `embeddings` option (`LlmChatOptions.embeddings`, fed from
+  `indulge/inject.ts#pendingCorpusStats` on the main loop) adds what retrieval put into the prompt:
+  `ragChunks`, `ragChars`, `embedCalls`, `embedMs`, `retrieveMs`, attr `ayin.embed_model` — zeros
+  included.
+- *Retrieval* (`indulge/inject.ts`, kind `retrieval`): `rag.prompt` (the operator's prompt), `rag.search`
+  (`corpus_search`, explore), `rag.fileNotes` (read_file), `rag.searchNotes` (grep) — `chunks`, `chars`,
+  attr `mode`. Each also adds `rag.calls` / `rag.chunks` / `rag.chars` to the node that was current, so a
+  tool call says how much RAG it carried without code in the tool.
+- *Embedding* (`indulge/embed.ts`, kind `embedding`): `embed.query` / `embed.batch` — `texts`, `chars`,
+  `dims`, `cacheHit`, attrs model / provider; `embedStats()` is the cumulative tally callers diff.
+- *Tool call*: opened by the dispatcher around `execute` (params in, output out, `outputChars`). Inside,
+  a tool records its own outcome through the runtime delegate — `toolCallTrace()` for the call's
+  resources and evals, `toolTrace(name)` for a phase (`BaseTool.trace()` / `traceCall()` in a class
+  tool). Unset, the delegate is a no-op: a missing observer must not fail a tool.
+
+**Guards are counted** (`agent/guards.ts`). One table maps every guard's existing log event to a
+category — `nudge`, `refused`, `rewrite`, `retry`, `noCall`, `duplicate`, `cache`, `verify`, `critic`,
+`lost`, `fallback`, `qa` — registered with `trace.ts` as its log classifier. When one is logged, the
+current node and every open ancestor count `guard`, the category, and `guard.<event>`; the default evals
+read the categories. A guard with no row still shows as a log line; it is just not counted.
+
+**Log lines land in the tree.** `log()` stamps each entry with the current trace id at the moment it is
+called (`log.ts#setLogStamp`; the fan-out runs later, off the caller's context), and the trace file
+files the entry under that node. So a round carries the nudges, refusals and retries emitted during it.
+
+**Local file — on by default** (`AYIN_TRACE_LOCAL=off` disables; nothing leaves the machine):
+`~/.ayin-cli/traces/<log-file-stem>.jsonl`, append-only, records `open` / `close` / `attr` / `log` /
+`mark`, the first carrying the format version (`TRACE_FORMAT`; adding a field is not a bump). Buffered
+and flushed every 250 ms, drained synchronously on exit, so a hard kill loses at most that; a node never
+closed exports as `"open": true` — where the run died. Inputs/outputs are capped at
+`AYIN_TRACE_LOCAL_MAX_CHARS` (16 000), log fields at 2 000 chars. Kept: newest 300 files, 30 days.
+`exportTrace()` / `ayin trace` folds the file into one nested document — every node with `at` (ms from
+session start), `ms`, `resources`, `counts`, `attrs`, input/output and its `events` (`at` from the node's
+start) — plus a `summary`: turns, model calls, tool calls by name, nudges (`*_nudge(d)`, `*reask*`),
+refusals (`*_refused`, `*_blocked`), `agent_lost*`, warnings, errors, tokens, open nodes. This document is
+the contract a viewer reads; the JSONL is its durable form. `trace-html.ts` is the first such viewer
+(`ayin trace --html`): one offline page with the document embedded — summary, flagged evals that jump
+to their node, the tree on a timeline, and per-node resources, counts, evals, input/output and log lines.
+It reads only the exported document, so it can be replaced without touching collection.
+
+**`/trace` in the TUI** renders the LIVE session and opens it (`open-external.ts`). It first awaits
+`settleLocalTrace()`, which flushes and waits until no append is in flight, so the page holds every
+record written so far; open nodes show as `running`. `drainLocalSync` is not used here: it is for exit,
+and run beside an in-flight append it would write that batch twice. `/trace <n>` renders the n-th newest
+session instead. The page is rewritten beside the trace each time, so it is never a stale export.
+
+**Remote export.** Off unless `AYIN_TRACE=on`, or the launch flag `-t` / `--trace` (`index.ts` sets `AYIN_TRACE=on` in the
 environment, so child processes inherit it, and exits 2 when no target is configured: an explicit ask
 that would send nothing must not look like one that is slow to arrive). Keys alone are not consent: a trace carries whole prompts, file contents and
 command output to a third party, and `LANGFUSE_*` / `OTEL_*` are often set machine-wide for something
@@ -5791,7 +6085,8 @@ else. Target, first match: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER
 `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` (+ `LANGFUSE_BASE_URL`, default `https://cloud.langfuse.com`, the EU region), sent to
 `<base>/api/public/otel/v1/traces` with Basic auth.
 
-**Shape.** One trace per turn:
+**Shape.** One OTLP trace per turn (the session root is local-only; resources and counters go out as
+`ayin.resource.*` / `ayin.count.*`):
 
     agent-turn            (agent)       input = the prompt, output = finish(summary), session.id,
                                         tags = every model id that answered, metadata model/provider
@@ -6194,6 +6489,20 @@ operator re-state the intent every time.
 returns `deny` under any skip flag rather than allowing, because those actions are unrecoverable and
 public. Verified live: under `--full`, `git push origin main` and `git checkout main` are both denied
 while `ls -la` is allowed. There is no flag that turns that off.
+
+**One exception: creating a NEW branch.** `git checkout -b <name> [<start>]` and
+`git switch -c <name> [<start>]` (also after `git -C <dir>` or `cd <dir> &&`) discard nothing and fail
+when the name is taken, so with prompts off they are allowed (`permission_new_branch_allowed_unattended`);
+interactively they are still asked. Measured: a full-mode session told to branch for a ticket was
+refused twice and could not start. Only those exact shapes count (`tools/git/branch.ts`): `-B`, `--`,
+`-f`, `--orphan`, plain `checkout <ref>`, and any command that also pushes, pulls or checks out stay
+denied. After such a command succeeds, the bash tool sets the branch's upstream to `<remote>/<name>`
+— the remote the start point lives on, else the one the previous branch tracked, else `origin` — and
+never the base: `git checkout -b fix origin/dev` alone would track `origin/dev`. The result says which,
+and that the first `git push` creates the remote branch. `git push` itself stays gated.
+
+**The guard reads only `bash` commands.** It used to scan every tool's first parameter, so a `finish`
+whose summary *reported* "git checkout was denied" was itself denied as a checkout.
 
 **A mistyped flag now exits 2.** Nothing validated argv, so `ayin --ful` launched an ordinary session
 with none of the switches on and said nothing — indistinguishable from a working flag until the thing

@@ -29,6 +29,20 @@
 export interface LlmMessage {
   role: string;
   content: string;
+  /**
+   * Set only at the door, by `llm/tool-history.ts`, for a request that declares tools: the calls an
+   * assistant turn made, and on a `tool` turn which call it answers. The loop never writes these.
+   */
+  toolCalls?: Array<{ id: string; name: string; arguments: Record<string, unknown> }>;
+  toolCallId?: string;
+  toolName?: string;
+  /**
+   * What the agent loop records in native mode, read by the tool-history pairing: the call an assistant turn made, and
+   * on the result the call it answers plus the `name(params) →` head the text form carries. Text
+   * transports never look at these, and a restored session has none.
+   */
+  toolCall?: { name: string; params: Record<string, string> };
+  toolResult?: { name: string; head: string };
 }
 
 // ── generation ───────────────────────────────────────────────────────
@@ -51,16 +65,26 @@ export interface ToolSchema {
 export interface GenerateOptions {
   /** Sampling temperature; the transport's default applies when omitted. */
   temperature?: number;
-  /** Ask the model to think out loud first (the transport strips the block from `content`). */
+  /**
+   * Think before answering — decided PER CALL by the caller, never by a global. `false` and absent both
+   * mean no thinking. Sent as `think: true` only when true; an endpoint that cannot think answers 400.
+   */
   thinking?: boolean;
   /** Tools the model may call, for a provider that can declare them to the runtime. See ToolSchema. */
   tools?: ToolSchema[];
+  /**
+   * `required`: this round must end in a tool call, not prose. A provider that cannot enforce it
+   * ignores the field and generates as usual — the loop still handles a reply with no call.
+   */
+  toolChoice?: 'required';
 }
 
 export interface GenerateResult {
   content: string;
-  /** The thinking block, when the endpoint returns it separately. Usually absent. */
+  /** The model's thinking, when it thought and the endpoint returned it apart from `content`. */
   reasoning?: string;
+  /** Thinking was asked for and the endpoint refused it (HTTP 400); the call was answered without. */
+  thinkRefused?: string;
 }
 
 /** Liveness + identity. `model` is what is answering right now, or null when unknown. */

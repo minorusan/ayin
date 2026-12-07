@@ -2,8 +2,9 @@
  * Assembling one round's prompt: a byte-stable system message, the window, then the volatile block.
  */
 
-import { activeModelId, activeContextTokens } from '../llm/manager.js';
-import { toolsSystemPrompt } from '../tools.js';
+import { currentTrace } from '../trace.js';
+import { activeModelId, activeContextTokens, charsPerToken } from '../llm/manager.js';
+import { toolsSystemPrompt, declaredSchemaChars } from '../tools.js';
 import { getSummary } from '../summary.js';
 import { getGoal } from '../goal.js';
 import { log } from '../log.js';
@@ -216,7 +217,9 @@ export function buildMessages(round: number, maxRounds: number): Message[] {
     : null;
 
   // Compression is ON DEMAND, not on a schedule. See `compressOldest`.
-  const fixed = approxTokens(systemContent) + approxTokens(volatileTurn?.content ?? '');
+  // Native schemas are part of the request and not of `messages`; they are fixed cost all the same.
+  const schemaTokens = Math.ceil(declaredSchemaChars() / charsPerToken());
+  const fixed = approxTokens(systemContent) + approxTokens(volatileTurn?.content ?? '') + schemaTokens;
   // Reclaim the free space FIRST — duplicates cost nothing to remove — and only then ration evidence.
   const deduped = dedupeRepeatedResults(conversationWindow);
   const masked = compressOldest(conversationWindow, fixed, deduped.canonical);
@@ -231,10 +234,32 @@ export function buildMessages(round: number, maxRounds: number): Message[] {
     system: systemContent,
     history: messages.slice(1, volatileTurn ? messages.length - 1 : messages.length),
     volatile: volatileTurn?.content ?? '',
+    schemaTokens,
     maskedCount: masked.count,
     maskedCharsDropped: masked.dropped + deduped.dropped,
   });
-  return trimToContext(messages);
+  const trimmed = trimToContext(messages, schemaTokens);
+  /**
+   * THE EVICTION IS WRITTEN BACK, or it is paid for again every round.
+   *
+   * `trimToContext` overshoots on purpose — down to 70% of the budget — so the rounds that follow append
+   * to an unchanged prefix. That only holds if what it evicted STAYS evicted. It trimmed a copy: the
+   * next round rebuilt from the whole window, was over budget again, and cut at a later message.
+   * Reproduced against a 16k window growing one exchange per round: the first kept message moved in
+   * 11 of 11 rounds, so the server re-prefilled the entire prompt every time — the cost the overshoot
+   * exists to avoid. Same rule as `compressOldest`: a lossy pass is one-way and persisted.
+   */
+  // ONLY AGAINST A WINDOW THAT IS KNOWN. With no size from the endpoint `trimToContext` cuts to a
+  // conservative 16k guess; persisting that would throw away, for the rest of the session, history a
+  // 131k model had room for. A guess may shape one prompt — it may not destroy state.
+  if (activeContextTokens() > 0 && trimmed.length < messages.length) {
+    const kept = new Set<Message>(trimmed);
+    let w = 0;
+    // A pinned full view is never removed here, whatever the trim did to its copy.
+    for (const m of conversationWindow) if (kept.has(m) || m.pinned) conversationWindow[w++] = m;
+    conversationWindow.length = w;
+  }
+  return trimmed;
 }
 
 /**
@@ -260,6 +285,8 @@ export function logCoverage(c: {
   system: string;
   history: Message[];
   volatile: string;
+  /** Native tool schemas — sent beside the messages, so absent from all three figures above. */
+  schemaTokens?: number;
   maskedCount: number;
   maskedCharsDropped: number;
 }): void {
@@ -267,13 +294,25 @@ export function logCoverage(c: {
   const hist = c.history.reduce((n, m) => n + approxTokens(m.content), 0);
   const vol = approxTokens(c.volatile);
   const ctx = activeContextTokens();
-  const used = sys + hist + vol;
+  const schema = c.schemaTokens ?? 0;
+  const used = sys + hist + vol + schema;
+  // The round's own node: what its prompt was made of, as numbers a viewer can chart across rounds.
+  const t = currentTrace();
+  t.resource('estTokens', used);
+  t.resource('prefixEst', sys);
+  t.resource('historyEst', hist);
+  t.resource('volatileEst', vol);
+  t.resource('schemaEst', schema);
+  t.resource('windowMsgs', c.history.length);
+  t.resource('masked', c.maskedCount);
+  if (ctx) t.resource('usedPct', Math.round(1000 * used / ctx) / 10);
   log('INFO', 'prompt_coverage', {
     round: String(c.round + 1),
     estTokens: String(used),
     prefixEst: String(sys),
     historyEst: String(hist),
     volatileEst: String(vol),
+    schemaEst: String(schema),
     msgs: String(c.history.length),
     masked: String(c.maskedCount),
     dropped: String(c.maskedCharsDropped),

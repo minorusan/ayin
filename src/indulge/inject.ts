@@ -25,8 +25,9 @@
  */
 
 import { log } from '../log.js';
+import { currentTrace, trace } from '../trace.js';
 import { isCorpusInjection } from '../modes.js';
-import { chunksByIds, embedQuery, hasUsableVectors, loadVectors, vectorSearch, liveVectors, QUERY_TIMEOUT_MS } from './embed.js';
+import { chunksByIds, embedQuery, embedStats, hasUsableVectors, loadVectors, vectorSearch, liveVectors, QUERY_TIMEOUT_MS } from './embed.js';
 import { buildLexicon, canGate, lookupNames, type NameHit } from './lexicon.js';
 import { rerank, rerankCandidates, rerankEnabled, rerankFloor } from './rerank.js';
 import { assessChunk } from './staleness.js';
@@ -107,6 +108,10 @@ export function chunksForFile(repoPath: string, file: string, range?: LineRange)
 const SEARCH_NOTE_FILES = 5;
 
 export function corpusNotesForFiles(repoPath: string, files: string[]): string {
+  return traced('rag.searchNotes', { files: files.length }, () => corpusNotesForFilesInner(repoPath, files), (out) => ({ chunks: out ? (out.match(/^Q\. /gm) ?? []).length : 0, chars: out.length }));
+}
+
+function corpusNotesForFilesInner(repoPath: string, files: string[]): string {
   if (!isCorpusInjection() || files.length === 0) return '';
   const out: string[] = [];
   for (const file of files.slice(0, SEARCH_NOTE_FILES)) {
@@ -134,6 +139,10 @@ export function corpusNotesForFiles(repoPath: string, files: string[]): string {
 }
 
 export function corpusBlockFor(repoPath: string, file: string, range?: LineRange): string | null {
+  return traced('rag.fileNotes', { file }, () => corpusBlockForInner(repoPath, file, range), (out) => ({ chunks: out ? (out.match(/^Q\. /gm) ?? []).length : 0, chars: out?.length ?? 0 }));
+}
+
+function corpusBlockForInner(repoPath: string, file: string, range?: LineRange): string | null {
   if (!isCorpusInjection()) return null;
   const all = chunksForFile(repoPath, file, range);
   if (all.length === 0) return null;
@@ -215,6 +224,10 @@ function coverageNote(chunks: Array<{ domains?: string[]; domain?: string }>): s
 }
 
 export async function corpusSearch(repoPath: string, query: string, limit = 3): Promise<string> {
+  return tracedAsync('rag.search', { query: query.slice(0, 200), limit }, () => corpusSearchInner(repoPath, query, limit), searchMeasure);
+}
+
+async function corpusSearchInner(repoPath: string, query: string, limit = 3): Promise<string> {
   const store = openStore(repoPath);
   if (!store.exists()) {
     return 'No corpus for this repo yet — nothing has been indexed, which says nothing about the '
@@ -533,7 +546,78 @@ async function identifierQuery(prompt: string): Promise<string> {
   }
 }
 
+/**
+ * What retrieval for the operator's prompt cost and returned — handed to the turn's model calls as their
+ * `embeddings` option, so every generation in the trace says what RAG put into its prompt.
+ */
+export interface PromptRagStats { chunks: number; chars: number; retrieveMs: number; embedCalls: number; embedMs: number; embedModel: string }
+let pendingStats: PromptRagStats | null = null;
+/** Stats for the block `setPendingCorpus` holds; zeros when nothing was injected. */
+export function pendingCorpusStats(): PromptRagStats {
+  return pending && pendingStats ? pendingStats : { chunks: 0, chars: 0, retrieveMs: 0, embedCalls: 0, embedMs: 0, embedModel: '' };
+}
+
 export async function corpusForPrompt(repoPath: string, prompt: string): Promise<string | null> {
+  const before = embedStats();
+  const started = Date.now();
+  const out = await tracedAsync('rag.prompt', { words: prompt.trim().split(/\s+/).length }, () => corpusForPromptInner(repoPath, prompt), (o) => ({ chunks: o ? searchMeasure(o).chunks : 0, chars: o?.length ?? 0 }));
+  const after = embedStats();
+  pendingStats = {
+    chunks: out ? searchMeasure(out).chunks : 0, chars: out?.length ?? 0, retrieveMs: Date.now() - started,
+    embedCalls: after.calls - before.calls, embedMs: after.ms - before.ms, embedModel: after.model,
+  };
+  return out;
+}
+
+/** `corpusSearch` returns text; its header says `N of M chunk(s) match "q" [mode]`. */
+function searchMeasure(out: string): { chunks: number; chars: number; mode?: string } {
+  const m = /^(\d+) of (\d+) chunk/m.exec(out);
+  const mode = /\[([a-z+ -]+)\]/.exec(out)?.[1];
+  return { chunks: m ? Number(m[1]) : 0, chars: out.length, ...(mode ? { mode } : {}) };
+}
+
+/**
+ * A retrieval as a trace node (`trace.ts`, kind `retrieval`) — nested under whatever is current, so a
+ * lookup made inside grep or read_file sits under that tool call — and its yield added to the current
+ * node as `rag.calls` / `rag.chunks` / `rag.chars`, so the CALL says how much RAG it carried.
+ */
+function traced<T>(name: string, attrs: Record<string, string | number>, fn: () => T, measure: (out: T) => { chunks: number; chars: number; mode?: string }): T {
+  const caller = currentTrace();
+  const t = trace(name, { kind: 'retrieval', attrs });
+  try {
+    const out = fn();
+    note(t, caller, measure(out));
+    return out;
+  } catch (err) {
+    t.fail(err instanceof Error ? err.message : String(err));
+    t.release(undefined, 'error');
+    throw err;
+  }
+}
+
+async function tracedAsync<T>(name: string, attrs: Record<string, string | number>, fn: () => Promise<T>, measure: (out: T) => { chunks: number; chars: number; mode?: string }): Promise<T> {
+  const caller = currentTrace();
+  const t = trace(name, { kind: 'retrieval', attrs });
+  try {
+    const out = await t.run(fn);
+    note(t, caller, measure(out));
+    return out;
+  } catch (err) {
+    t.fail(err instanceof Error ? err.message : String(err));
+    t.release(undefined, 'error');
+    throw err;
+  }
+}
+
+function note(t: ReturnType<typeof trace>, caller: ReturnType<typeof currentTrace>, m: { chunks: number; chars: number; mode?: string }): void {
+  if (m.mode) t.set('mode', m.mode);
+  t.release({ chunks: m.chunks, chars: m.chars });
+  caller.count('rag.calls');
+  caller.count('rag.chunks', m.chunks);
+  caller.count('rag.chars', m.chars);
+}
+
+async function corpusForPromptInner(repoPath: string, prompt: string): Promise<string | null> {
   const words = prompt.trim().split(/\s+/).filter(Boolean);
   if (words.length < 3) return null;
   const store = openStore(repoPath);

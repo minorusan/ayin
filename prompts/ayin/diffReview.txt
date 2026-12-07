@@ -1,0 +1,12 @@
+Before you finish — everything you are about to hand over:
+
+<diff>
+{{DIFF}}
+</diff>
+
+Check it, then call finish() again to confirm:
+1. Every hunk above is one you meant to make. Anything you do not recognise, revert.
+2. No TEST file is modified. If one is, revert it.
+3. No scratch or reproduction script is left in the tree.
+
+You are asked this once. The next finish() ends the turn whatever you say — do not re-run tests, and do not verify anything again.

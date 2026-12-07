@@ -2,6 +2,7 @@ import type { Tool } from '../base.js';
 import { getSessionArtifacts, readArtifact } from '../../artifacts.js';
 import { tokenCount } from '../../tokenizer.js';
 import { activeContextTokens } from '../../llm/manager.js';
+import { toolCallTrace } from '../runtime.js';
 
 const BUDGET_SHARE = 0.4;
 const CONTEXT_FALLBACK = 16384;
@@ -14,9 +15,16 @@ export const tool: Tool = {
     { name: 'ids', type: 'string', description: 'Result ids from the call list, space or comma separated, e.g. "t3 t7"', required: true },
   ],
   async execute(params) {
+    const c = toolCallTrace();
+    c.addEval({ key: 'missing', value: 0, condition: 'more', label: 'unknown result ids' });
+    c.addEval({ key: 'overBudget', value: 0, condition: 'more', label: 'results did not fit' });
     const ids = parseIds(params.ids ?? '');
     if (!ids.length) return 'Error: ids required, e.g. t3 t7';
-    return renderFullView(ids);
+    const out = renderFullView(ids);
+    c.resource('requested', ids.length);
+    c.resource('missing', /Unknown ids: ([^.]*)\./.exec(out)?.[1].split(',').length ?? 0);
+    c.resource('overBudget', /^Did not fit/m.test(out) || out.includes('Did not fit —') ? 1 : 0);
+    return out;
   },
 };
 

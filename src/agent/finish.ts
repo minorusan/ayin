@@ -11,9 +11,16 @@ import { log } from '../log.js';
 import { skepticInjection, inSkepticPass, closeSkepticPass } from '../skeptic-pass.js';
 import { st } from './state.js';
 import { reportPath, writeHandoff } from './endings.js';
-import { treeDiff, treeChangedFiles } from './tree.js';
+import { treeDiff, treeChangedFiles, ayinWrote } from './tree.js';
+import { getPrompt } from '../prompts.js';
 import { Flow, RoundCtx, TurnState, PASS_ROUNDS_WHEN_UNBOUNDED, DIFF_REVIEW_MAX_CHARS } from './turn-state.js';
 import { pushToWindow } from './window.js';
+
+/** A path that names a test — a change the diff review exists to catch. */
+const TEST_PATH = /(^|[\\/])(tests?|specs?|__tests__)[\\/]|[._-](test|spec)s?\.[a-z]+$/i;
+/** `StatementLogicTests.cs` — case-sensitive, so `latest.ts` is not a test. */
+const TEST_CLASS = /[a-z0-9]Tests?\.[A-Za-z]+$/;
+const isTestPath = (p: string): boolean => TEST_PATH.test(p) || TEST_CLASS.test(p);
 
 /** Honour `finish()`, or hold it for one more round and say why. */
 export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<string, string>, result: string): Promise<Flow> {
@@ -93,6 +100,18 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    * Only when something changed. An empty-handed exit has its own account above, and showing an
    * empty diff would be a round spent proving there is nothing to look at.
    */
+  /**
+   * SKIPPED WHEN IT CANNOT FIND ANYTHING. Every check on the list is about a file the model has NOT
+   * seen as a diff: a hunk it did not mean, a test it touched, a scratch script. When every changed
+   * file was landed by `str_replace` / `write_file` this run — each one already returned to the model as
+   * its own diff — and none is a test, the review is a full round (≈45 s, measured: four of four runs
+   * answered it with an unchanged second finish) that can only repeat what it was shown.
+   */
+  const unseen = changed.filter((f) => !ayinWrote(f.path) || isTestPath(f.path));
+  if (!st.diffReviewShown && changed.length > 0 && unseen.length === 0) {
+    st.diffReviewShown = true;
+    log('INFO', 'diff_review_skipped', { round: String(round), files: String(changed.length), why: 'every change was an edit-tool diff the model saw' });
+  }
   if (!st.diffReviewShown && changed.length > 0) {
     st.diffReviewShown = true;
     /**
@@ -116,14 +135,7 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
       ? `${full.slice(0, DIFF_REVIEW_MAX_CHARS)}\n… [diff clipped; ${full.length - DIFF_REVIEW_MAX_CHARS} more characters]`
       : full;
     log('INFO', 'diff_review_shown', { round: String(round), files: String(changed.length), chars: String(full.length) });
-    pushToWindow('user', renderToolResult(
-      `Before you finish — everything you are about to hand over:\n\n<diff>\n${clipped || '(git reports no diff)'}\n</diff>\n\n`
-      + `Check it, then call finish() again to confirm:\n`
-      + `1. Every hunk above is one you meant to make. Anything you do not recognise, revert.\n`
-      + `2. No TEST file is modified. If one is, revert it.\n`
-      + `3. No scratch or reproduction script is left in the tree.\n\n`
-      + `You are asked this once. The next finish() ends the turn whatever you say — do not re-run `
-      + `tests, and do not verify anything again.`));
+    pushToWindow('user', renderToolResult(getPrompt('diffReview', { DIFF: clipped || '(git reports no diff)' })));
     pushMessage('assistant', '[tool: finish(...) — diff shown for confirmation]');
     return 'continue';
   }

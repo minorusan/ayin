@@ -1,4 +1,5 @@
 import type { Tool } from '../base.js';
+import { toolCallTrace } from '../runtime.js';
 import { plainPage, topicPage } from '../../help-page.js';
 import { HELP } from '../../help.js';
 
@@ -143,3 +144,21 @@ export function answerCapability(question: string, tools: Array<{ name: string; 
     + 'Call ayin_help with `topic` set to any of these names for its full page. Anything NOT in this '
     + 'list is not something ayin does — do not invent one.';
 }
+
+// Trace the outcome on the call's own node. `refused` / `error` are read off the reply's first word.
+const runTool = tool.execute.bind(tool);
+tool.execute = async (params, ctx) => {
+  const out = await runTool(params, ctx);
+  try {
+    const t = toolCallTrace();
+    t.set('mode', String(params.question ?? '').trim() ? 'question' : String(params.topic ?? '').trim() ? 'topic' : 'list');
+    t.resource('noMatch', /^No help topic|nothing matches|cannot do that/i.test(out) ? 1 : 0);
+    const refused = /^Refused/.test(out);
+    const errored = /^Error/.test(out);
+    t.resource('refused', refused ? 1 : 0);
+    t.resource('failed', errored ? 1 : 0);
+    t.resource('outChars', out.length);
+    if (refused) t.set('reason', out.slice(0, 120));
+  } catch { /* tracing never throws into the tool */ }
+  return out;
+};

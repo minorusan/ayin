@@ -2,6 +2,7 @@ import type { Tool } from '../base.js';
 import { FIND_LIMIT, boolParam, resolveAgainstCwd, suggestSimilarPaths } from '../lib.js';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 
 /**
  * `list_dir` — what is in this directory, which had NO tool at all until now.
@@ -34,9 +35,12 @@ export const tool: Tool = {
     { name: 'limit', type: 'number', description: `Max entries (default ${FIND_LIMIT}, max 300)`, required: false },
   ],
   async execute(params) {
+    const c = toolCallTrace();
+    c.addEval({ key: 'truncated', value: 0, condition: 'more', label: 'listing truncated' });
+    c.addEval({ key: 'notFound', value: 0, condition: 'more', label: 'path not found' });
     if (!params.path) return 'Error: path required';
     const root = resolveAgainstCwd(String(params.path));
-    if (!existsSync(root)) return `Error: path not found: ${params.path}.${suggestSimilarPaths(String(params.path))}`;
+    if (!existsSync(root)) { c.resource('notFound', 1); return `Error: path not found: ${params.path}.${suggestSimilarPaths(String(params.path))}`; }
     let st;
     try { st = statSync(root); } catch (e) { return `Error: cannot stat ${params.path} — ${e instanceof Error ? e.message : String(e)}`; }
     if (!st.isDirectory()) return `${params.path} is a FILE (${st.size} bytes) — use read_file for its contents.`;
@@ -65,7 +69,11 @@ export const tool: Tool = {
         }
       }
     };
-    scan(root, '', boolParam(params.recursive) ? 1 : 0);
+    const walk = toolTrace('scan');
+    try { scan(root, '', boolParam(params.recursive) ? 1 : 0); } finally { walk.release({ entries: total }); }
+    c.resource('entries', total);
+    c.resource('shown', rows.length);
+    c.resource('truncated', total > rows.length ? 1 : 0);
 
     if (!rows.length) return `${params.path} is EMPTY${showAll ? '' : ' (or holds only dotfiles — pass all=true)'}.`;
     rows.sort((a, b) => (a.dir === b.dir ? a.label.localeCompare(b.label) : a.dir ? -1 : 1));

@@ -40,7 +40,7 @@ import { isAbsolute, join } from 'node:path';
 
 
 
-import { toolLlm, toolLog, toolOpenInEditor, toolPrompts, type ToolPrompts, toolWorkDir} from './runtime.js';
+import { toolLlm, toolLog, toolOpenInEditor, toolPrompts, type ToolPrompts, toolWorkDir, toolCallTrace } from './runtime.js';
 
 /**
  * This tool's prompt namespace — `prompts/diagram/*.txt`, materialized into the operator's local
@@ -261,6 +261,16 @@ export async function diagramExecute(params: Record<string, string>): Promise<st
   const render = params.render?.toLowerCase();
   const validRender = render === 'svg' || render === 'png' || render === '0' ? render : undefined;
   const r = await makeDiagram(subject, { kind: params.kind, context: params.context, render: validRender });
+  try {
+    const t = toolCallTrace();
+    t.set('kind', params.kind || r.kind || 'auto');
+    t.set('unverified', Boolean(r.unverified));
+    t.resource('rounds', r.rounds);
+    t.resource('ok', r.ok ? 1 : 0);
+    t.resource('rendered', r.image ? 1 : 0);
+    t.resource('sourceChars', r.source?.length ?? 0);
+    t.addEval({ key: 'ok', value: 0, condition: 'equal', label: 'diagram failed' });
+  } catch { /* tracing never throws into the tool */ }
   return formatDiagramResult(r);
 }
 

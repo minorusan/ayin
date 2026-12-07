@@ -127,7 +127,46 @@ export interface ToolStructure {
   facts(path: string, bodyLines: string[]): { assigns: string[]; calls: string[] } | null;
 }
 
+/**
+ * TRACING, as a delegate like the logger: a tool records what happened inside its call, core decides
+ * where it goes (`trace.ts` — the session trace file, and Langfuse/OTLP when asked). Data only.
+ *
+ * An eval describes the BAD case: flagged when `condition` holds for the node's resource, count or
+ * numeric attr named `key`, judged at release. `less` / `equal` / `more` are `trace.ts#ECondition`.
+ */
+export type ToolEvalCondition = 'less' | 'equal' | 'more';
+export interface ToolEval { key: string; value: number; condition: ToolEvalCondition; label?: string }
+export type ToolTraceAttr = string | number | boolean | string[];
+export interface ToolTraceOptions {
+  attrs?: Record<string, ToolTraceAttr>;
+  emoji?: string;
+  /** Any CSS colour. */
+  color?: string;
+  evals?: ToolEval[];
+}
+export interface ToolTrace {
+  set(key: string, value: ToolTraceAttr | undefined | null): void;
+  /** A measured quantity — bytes, lines, matches. Merged into the node's resources at release. */
+  resource(key: string, value: number): void;
+  count(key: string, n?: number): void;
+  /** A point-in-time mark with a few fields. */
+  event(name: string, data?: Record<string, unknown>): void;
+  /** Add a check judged when this node is released. */
+  addEval(e: ToolEval): void;
+  fail(message: string): void;
+  /** Close a node opened with `open`. `ms` is added. Never call it on `call()` — the host closes that. */
+  release(resources?: Record<string, number>, status?: 'ok' | 'error' | 'canceled'): void;
+}
+export interface ToolTracer {
+  /** A phase inside the call (a search, a parse, a model call's preparation), nested under it. */
+  open(name: string, opts?: ToolTraceOptions): ToolTrace;
+  /** The node of the tool call in progress — opened and closed by the host around `execute`. */
+  call(): ToolTrace;
+}
+
 export interface ToolServices {
+  /** See `ToolTracer`. */
+  trace: ToolTracer;
   llm: ToolLlm;
   /** Per-language source structure. See `ToolStructure`. */
   structure: ToolStructure;
@@ -237,6 +276,23 @@ export function toolLlm(): ToolLlm {
 export function toolSubagent(): ToolServices['subagent'] {
   return require_().subagent;
 }
+
+/** Open a phase inside the current tool call. Release it when the phase ends. */
+export function toolTrace(name: string, opts?: ToolTraceOptions): ToolTrace {
+  return services ? services.trace.open(name, opts) : NOOP_TRACE;
+}
+
+/** The current tool call's own node: put the call's resources, counts and evals here. */
+export function toolCallTrace(): ToolTrace {
+  return services ? services.trace.call() : NOOP_TRACE;
+}
+
+/**
+ * UNSET TRACING IS A NO-OP — the one delegate that does not throw. A missing model or log would make a
+ * tool look like it worked; a missing trace only means nothing was recorded, and a gate or a script
+ * that calls `execute` without the host must not fail for want of an observer.
+ */
+const NOOP_TRACE: ToolTrace = { set() {}, resource() {}, count() {}, event() {}, addEval() {}, fail() {}, release() {} };
 
 export function toolLog(): ToolLogger {
   return require_().log;

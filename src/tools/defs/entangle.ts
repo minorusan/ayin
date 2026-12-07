@@ -1,5 +1,6 @@
 import type { Tool } from '../base.js';
 import { join } from 'node:path';
+import { toolCallTrace } from '../runtime.js';
 import { entangle, entangledTo, gateAdoption, nextBrief } from '../../entangle/index.js';
 
 export const tool: Tool = {
@@ -64,3 +65,22 @@ export const tool: Tool = {
       }
     },
   };
+
+// Trace the outcome on the call's own node. `refused` / `error` are read off the reply's first word.
+const runTool = tool.execute.bind(tool);
+tool.execute = async (params, ctx) => {
+  const out = await runTool(params, ctx);
+  try {
+    const t = toolCallTrace();
+    t.set('op', (params.op ?? 'bind').trim().toLowerCase() || 'bind');
+    t.set('entangled', !!entangledTo());
+    const refused = /^Refused/.test(out);
+    const errored = /^Error/.test(out);
+    t.resource('refused', refused ? 1 : 0);
+    t.resource('failed', errored ? 1 : 0);
+    t.resource('outChars', out.length);
+    if (refused) t.set('reason', out.slice(0, 120));
+    t.addEval({ key: 'failed', value: 0, condition: 'more', label: 'tool returned an error' });
+  } catch { /* tracing never throws into the tool */ }
+  return out;
+};

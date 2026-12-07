@@ -294,6 +294,35 @@ export function modelTools(): Tool[] {
   return leanTools ? relevant.filter((t) => WORK_TOOLS.has(t.name)) : relevant;
 }
 
+/**
+ * THE SCHEMAS AS THEY ARE DECLARED TO THE RUNTIME — one shape, built in one place.
+ *
+ * `llm/manager.ts` sends this and the window budget measures it, so the two cannot drift: a schema the
+ * request carries and the budget does not count is context spent with nobody having decided to spend it.
+ */
+export function modelToolSchemas(): Array<{ name: string; description: string; parameters: Array<{ name: string; type: string; description: string; required?: boolean }> }> {
+  return modelTools().map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters.map((p) => ({ name: p.name, type: p.type, description: p.description, required: p.required })),
+  }));
+}
+
+/**
+ * What the declared schemas cost, in characters — 0 in prompt mode, where the catalogue is already
+ * inside the system message and counted with it.
+ *
+ * Native schemas ride OUTSIDE `messages`, so every size computed from message content missed them:
+ * the window budget overspent by their size, `prompt_coverage` reported headroom that was not there,
+ * and the chars-per-token calibration divided message characters by a token count that included the
+ * schemas, got ~2.1, and rejected it as implausible on every call — so the budget stayed on its
+ * pessimistic fallback for good. Measured over the local logs: 365 rejections, one calibrated session.
+ */
+export function declaredSchemaChars(): number {
+  if (toolMode() !== 'native') return 0;
+  return JSON.stringify(modelToolSchemas()).length;
+}
+
 // ── System prompt XML ───────────────────────────────────────────────
 
 /**

@@ -5,6 +5,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
+import { toolCallTrace, toolTrace } from '../runtime.js';
 import { detectProfile, guidBlock, rankGrepLines, type GrepProfile } from '../grep-rank.js';
 
 const CWD = process.cwd();
@@ -105,8 +106,12 @@ export const tool: Tool = {
       overlay: true,
     },
     async execute(params) {
+      const c = toolCallTrace();
+      c.addEval({ key: 'matches', value: 0, condition: 'equal', label: 'pattern matched nothing' });
+      c.addEval({ key: 'capped', value: 0, condition: 'more', label: 'results capped' });
       if (!params.pattern || !params.path) return 'Error: pattern and path required';
       if (!existsSync(resolveAgainstCwd(params.path))) {
+        c.resource('notFound', 1);
         return `Error: path not found: ${params.path}.${suggestSimilarPaths(params.path)}`;
       }
       // -E, not the default BRE. A model writes `a|b`, `.?`, `foo+` — under BRE those are LITERAL
@@ -167,13 +172,17 @@ export const tool: Tool = {
         ? `${shq(RG)} --no-config --no-ignore --hidden --color never --no-heading -H ${[counting ? '-c' : filesOnly ? '-l' : onlyMatching ? '-on' : '-n', ...flags.slice(1).filter((f) => f !== '-E')].join(' ')}` +
           `${params.include ? ` -g ${shq(String(params.include))}` : ''}${NEVER_RECURSE.map((d) => ` -g ${shq(`!${d}/`)}`).join('')}`
         : `grep ${flags.join(' ')}${inc}${prune}`;
-      const out = await execAsync(
+      const rgPhase = toolTrace(RG ? 'ripgrep' : 'grep');
+      let out: string;
+      try {
+        out = await execAsync(
         // `--include` MUST precede `--`: after the terminator grep reads every argument as a file
         // operand, so the filter became a missing filename ("grep: --include=*.cs: No such file")
         // and quietly stopped filtering. Caught by watching a real run, not by the build.
         `${search} -- ${shq(String(params.pattern))} ${shq(String(params.path))}${zeroes}${excl} | head -${scan + 1}`,
         { cwd: CWD },
-      );
+        );
+      } finally { rgPhase.release(); }
       const raw = out === '(no output)' ? [] : out.split('\n').filter((l) => l.trim());
       // RANK BEFORE CAPPING, which is the whole point: capping first would spend the 50 lines on
       // whatever the filesystem walk happened to reach, and on a Unity repo that opened with
@@ -187,6 +196,12 @@ export const tool: Tool = {
       const scanTruncated = raw.length > scan;
       const ranked = rankGrepLines(CWD, raw.slice(0, scan), profile);
       const lines = ranked.lines;
+      c.set('engine', RG ? 'ripgrep' : 'grep');
+      c.resource('matches', lines.length);
+      c.resource('files', ranked.files.length);
+      c.resource('thirdParty', ranked.thirdParty.length);
+      c.resource('capped', lines.length > cap || scanTruncated ? 1 : 0);
+      if (scanTruncated) c.resource('scanTruncated', 1);
       if (!lines.length) {
         // An empty result must read as "your pattern matched nothing", never as "this code does not
         // exist" — that misreading is what sends the loop off hunting with ls/find.

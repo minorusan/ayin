@@ -57,6 +57,10 @@ class FindRelevantFiles extends BaseTool {
   ];
 
   async execute(params: Record<string, string>, ctx?: RunContext): Promise<string> {
+    const c = this.traceCall();
+    c.addEval({ key: 'invented', value: 0, condition: 'more', label: 'agent invented paths' });
+    c.addEval({ key: 'verified', value: 0, condition: 'equal', label: 'no verified files' });
+    c.addEval({ key: 'subagentFailed', value: 0, condition: 'more', label: 'search agent failed' });
     const task = String(params.task ?? '').trim();
     if (!task) return 'Error: task required';
     const cwd = params.cwd ? resolveAgainstCwd(String(params.cwd)) : process.cwd();
@@ -79,12 +83,23 @@ not list directories. If nothing is relevant, answer with the single word NONE.`
     // starting at all — the gap between the call and the child's first line of output is itself long
     // enough to read as nothing happening.
     ctx?.onStatus(`delegating to a search agent in ${cwd} → it will read candidates before naming them`);
-    const result = await toolSubagent()(brief, {
-      cwd,
-      // The two fields this tool could not pass until the runtime port was widened. See the header.
-      signal: ctx?.signal,
-      onStatus: ctx?.onStatus,
-    });
+    const sub = this.trace('subagent');
+    let result: Awaited<ReturnType<ReturnType<typeof toolSubagent>>>;
+    try {
+      result = await toolSubagent()(brief, {
+        cwd,
+        // The two fields this tool could not pass until the runtime port was widened. See the header.
+        signal: ctx?.signal,
+        onStatus: ctx?.onStatus,
+      });
+      sub.release({ toolCalls: result.toolCalls }, result.ok ? 'ok' : 'error');
+    } catch (e) {
+      sub.fail(e instanceof Error ? e.message : String(e));
+      sub.release({}, 'error');
+      throw e;
+    }
+    c.resource('toolCalls', result.toolCalls);
+    c.resource('subagentFailed', result.ok ? 0 : 1);
     ctx?.onStatus(result.ok
       ? `search agent finished — ${result.toolCalls} tool call(s) → verifying every path it named`
       : `search agent FAILED after ${result.toolCalls} tool call(s) → reporting what came back`);
@@ -94,6 +109,8 @@ not list directories. If nothing is relevant, answer with the single word NONE.`
     ctx?.onStatus(`${parsed.files.length} file(s) verified on disk`
       + `${parsed.invented.length ? `, ${parsed.invented.length} invented and dropped` : ''}`);
 
+    c.resource('verified', parsed.files.length);
+    c.resource('invented', parsed.invented.length);
     toolLog().info('find_relevant_files', {
       task: task.slice(0, 120),
       found: String(parsed.files.length),
@@ -108,6 +125,7 @@ not list directories. If nothing is relevant, answer with the single word NONE.`
        * searching used to be discarded because the answer arrived as sentences.
        */
       const salvaged = salvagePaths(result.report, cwd);
+      c.set('salvaged', true);
       toolLog().info('find_relevant_files_salvaged', { found: String(salvaged.length), toolCalls: String(result.toolCalls) });
       if (salvaged.length) {
         ctx?.onStatus(`format missed — salvaged ${salvaged.length} real path(s) from the prose`);

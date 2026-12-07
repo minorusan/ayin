@@ -17,6 +17,7 @@
 import type { Tool } from '../base.js';
 import { displayPath, history, stateOf } from '../../edits/ledger.js';
 import { resolveAgainstCwd } from '../lib.js';
+import { toolCallTrace } from '../runtime.js';
 
 const MARK: Record<string, string> = {
   current: '✓ current',
@@ -43,6 +44,10 @@ export const tool: Tool = {
     const path = params.path ? resolveAgainstCwd(String(params.path)) : undefined;
     const all = history(undefined, cwd);
     const rows = path ? all.filter((r) => r.path === path) : all;
+    const trace = toolCallTrace();
+    trace.resource('edits', rows.length);
+    trace.resource('changedOutside', rows.filter((r) => stateOf(r, all) === 'changed-outside').length);
+    trace.addEval({ key: 'changedOutside', value: 0, condition: 'more', label: 'file changed outside recorded edits' });
     if (rows.length === 0) {
       return path
         ? `No recorded edit to ${params.path} this session.`
