@@ -95,6 +95,7 @@ async function runTurn(rawInput: string): Promise<void> {
   beginLostTurn();
   resetSkepticPass();
   st.noEditReportAsked = false;
+  st.actionHoldAsked = false;
   st.diffReviewShown = false;
   st.verificationExhausted = false;
   st.verificationAccount = '';

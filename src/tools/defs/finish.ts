@@ -35,8 +35,9 @@ export const tool: Tool = {
   name: 'finish',
   icon: '✅',
   description:
-    'End the task and report. Call this the moment the work is done — or when you have identified the '
-    + 'cause and are deliberately NOT fixing it, which is a complete answer, not a failure. Nothing else '
+    'End the task and report. Call this the moment the work is done. When the request asked what is '
+    + 'wrong rather than for a change, identifying the cause and deliberately NOT fixing it is a complete '
+    + 'answer; when it asked for a change, the change is the answer. Nothing else '
     + 'ends a turn: a reply with no tool call is treated as work in progress and you will be asked to '
     + 'continue. Do not invent further work to avoid calling this.',
   parameters: [

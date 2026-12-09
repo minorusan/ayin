@@ -55,7 +55,11 @@ export async function writeHandoff(reason: string, userInput: string, round: num
   const factsPreview = evidence.length > 0
     ? `\nEvidence gathered (${evidence.length}: ${gatheredFacts.length} explore, ${evidenceFacts.length} direct read/search):\n` +
       evidence.map((f, i) => `  ${i + 1}. ${f.substring(0, 100)}`).join('\n')
-    : '\nNo evidence gathered — nothing was read or searched.';
+    // "nothing was read" after four git commands understates the work, the defect named above: bash is
+    // an action and is not recorded as evidence (see EVIDENCE_TOOLS), so say exactly that.
+    : st.totalToolCalls > 0
+      ? `\nNo read/search evidence recorded — the ${st.totalToolCalls} tool call(s) were actions (bash, edits), whose output is not kept as evidence.`
+      : '\nNo evidence gathered — no tool was called.';
 
   const directionsPreview = directions.length > 0
     ? `\nDirections tried: ${directions.map(d => d.substring(0, 80)).join('; ')}`

@@ -1,0 +1,1 @@
+The request asks you to act — "{{ACTION}}" — and nothing has changed yet. A diagnosis does not complete it: carry the action out now, then verify it landed. If it cannot or must not be done, call finish() again saying exactly what blocks it; that answer is accepted.

@@ -25,6 +25,20 @@ const TEST_PATH = /(^|[\\/])(tests?|specs?|__tests__)[\\/]|[._-](test|spec)s?\.[
 const TEST_CLASS = /[a-z0-9]Tests?\.[A-Za-z]+$/;
 const isTestPath = (p: string): boolean => TEST_PATH.test(p) || TEST_CLASS.test(p);
 
+/**
+ * The clause of the request that asks for a change, or '' when it asks for none ("why does X fail?").
+ * An imperative verb, as a word: coarse on purpose — a false hit costs one round answered in one
+ * sentence; a miss is the failure the hold exists for.
+ */
+const ACTION_VERB = /\b(fix|merge|add|create|implement|write|change|update|remove|delete|rename|make|build|install|configure|set up|recover|restore|commit|refactor|move|replace|convert|generate|migrate|patch|resolve)\b/i;
+export function requestedAction(request: string): string {
+  for (const clause of request.split(/(?<=[.!?\n])\s+/)) {
+    if (/\?\s*$/.test(clause)) continue; // a question asks; it does not tell
+    if (ACTION_VERB.test(clause)) return clause.trim().replace(/\s+/g, ' ').slice(0, 160);
+  }
+  return '';
+}
+
 /** Honour `finish()`, or hold it for one more round and say why. */
 export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<string, string>, result: string): Promise<Flow> {
   const { maxRounds } = c;
@@ -59,14 +73,32 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    * this asks a question, it does not gate the door. The report is written beside the run so it
    * survives the container.
    */
+  /**
+   * A REQUEST TO ACT IS NOT ANSWERED BY A DIAGNOSIS.
+   *
+   * The no-edit account below accepts "I found it and am not fixing it" — right when the operator asked
+   * what is wrong, wrong when they asked for the change. Measured on a benchmark task: "find them and
+   * merge them into master" → the model found the dangling commit, wrote the exact `git merge` it would
+   * run into `cause`, and finished at round 4 with nothing merged; a `cause` skipped even the account.
+   * So when the request names an action and nothing changed, finish() is held ONCE with the action
+   * quoted back. The next finish() is honoured whatever it says, so a request that truly cannot be
+   * carried out still ends — with what blocks it.
+   *
+   * "Nothing changed" also covers a git operation that leaves a clean tree (a merge, a commit); the hold
+   * costs that case one round, answered in one sentence.
+   */
+  const action = requestedAction(st.currentGoal);
+  if (!st.actionHoldAsked && action && !treeUnreadable && changed.length === 0) {
+    st.actionHoldAsked = true;
+    st.noEditReportAsked = true; // one question at this door, not two
+    log('INFO', 'action_hold', { round: String(round), action });
+    pushToWindow('user', renderToolResult(getPrompt('actionHold', { ACTION: action })));
+    return 'continue';
+  }
   if (!st.noEditReportAsked && !treeUnreadable && changed.length === 0 && !/\S/.test(String(params.cause ?? ''))) {
     st.noEditReportAsked = true;
     log('INFO', 'no_edit_report_requested', { round: String(round) });
-    pushToWindow('user', renderToolResult(
-      'Nothing was changed this turn, so before you go: leave the account. What did you actually '
-      + 'find — the file, the function, the mechanism? What would the fix be? And why are you not '
-      + 'making it: is it unclear, unverifiable here, or out of scope? Call finish() again with that '
-      + 'as the cause. This is the last thing asked of you; whatever you say next is accepted.'));
+    pushToWindow('user', renderToolResult(getPrompt('noEditAccount')));
     return 'continue';
   }
 

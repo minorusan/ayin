@@ -1,0 +1,1 @@
+Nothing was changed this turn, so before you go: leave the account. What did you actually find — the file, the function, the mechanism? What would the fix be? And why are you not making it: is it unclear, unverifiable here, or out of scope? Call finish() again with that as the cause. This is the last thing asked of you; whatever you say next is accepted.

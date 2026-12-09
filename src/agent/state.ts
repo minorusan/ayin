@@ -51,6 +51,8 @@ export const st = {
    * exactly the one that should not be stopped to prove itself again. Reset per turn with everything else.
    */
   noEditReportAsked: false,
+  /** finish() was held once because the request asked for an action and nothing changed — see finish.ts. */
+  actionHoldAsked: false,
   /** The diff has been shown at the door this turn. Only ever goes true — see the review block. */
   diffReviewShown: false,
   /** The round the clap fired on, or -1. Read once after the loop — see the branch there. */

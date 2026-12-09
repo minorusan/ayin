@@ -2423,7 +2423,10 @@ what `--allow-parallel-subagents` produces, stopping the turn used to stop one a
   [the background lane](#the-background-lane-ctrlb-backgroundts) below, which is the same decision
   moved from a timer to a person.
 - **`execAsync` has no default timeout** — `timeoutMs` is honoured when a caller passes one explicitly,
-  and `AYIN_EXEC_TIMEOUT_MS` is an operator backstop that is off unless set. `bash` passes the run's
+  and `AYIN_EXEC_TIMEOUT_MS` is an operator backstop that is off unless set. The `bash` TOOL does pass
+  one: `timeout_seconds` when the model sets it (max 900), else `BASH_DEFAULT_TIMEOUT_S` (300) — an
+  unbounded call let a runaway loop take a whole 30-minute benchmark attempt, and a kill returns as a
+  result marked PARTIAL, which the model can act on, where a hang cannot be. `bash` passes the run's
   signal, so a cancelled call kills its child rather than leaving it running with nobody waiting.
 - **A command is done when its shell exits, not when its pipes close.** `server &` hands the tool's
   stdout/stderr to a process that never exits, so waiting for `close` (EOF) hung the run forever with
