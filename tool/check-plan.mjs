@@ -747,6 +747,20 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
     'stuck is recorded with its reason and the last runs');
   confirmMod.writeConfirmSpec(phase, { cwd: root, commands: ['test -d lib'] });
   ok((await confirmMod.runConfirm(phase, confirmMod.readConfirmSpec(phase))).state === 'passed', 'all exit 0 → passed');
+  {
+    const gone = join(root, 'plan-2-y.md');
+    confirmMod.writeConfirmSpec(gone, { cwd: join(root, 'nope'), commands: ['true'] });
+    const r = await confirmMod.runConfirm(gone, confirmMod.readConfirmSpec(gone));
+    ok(r.state === 'failed' && /does not exist/.test(r.runs[0].output), 'a spec whose cwd is missing fails saying so, not "bash ENOENT"');
+  }
+  {
+    const { resolveTargetDir } = await import(`file://${join(DIST, 'executors', 'detect.js')}`);
+    const app = mkdtempSync(join(tmpdir(), 'ayin-here-'));
+    const named = join(app, 'app'); mkdirSync(named);
+    ok(resolveTargetDir(named, 'app') === '', 'the measured case: "the empty directory /app", run from /app, is HERE, not /app/app');
+    ok(resolveTargetDir(app, 'game') === 'game', '  → while a different name is still a new folder to create');
+    rmSync(app, { recursive: true, force: true });
+  }
   rmSync(root, { recursive: true, force: true });
 }
 

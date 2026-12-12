@@ -19,7 +19,7 @@
  */
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { log } from '../log.js';
 import { projectRoot } from '../qa/probes.js';
 import type { ProjectContext, ProjectType } from './types.js';
@@ -212,6 +212,10 @@ export function isFreshDirectory(dir: string): boolean {
 export function resolveTargetDir(root: string, name: string): string {
   const clean = name.trim().replace(/^\.\//, '').replace(/\/+$/, '');
   if (!clean || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(clean)) return '';
+  // THE DIRECTORY YOU ARE STANDING IN. Measured: "build it in the empty directory `/app`", run from
+  // /app, came back from triage as `app` — and the plan put the project, and every command that
+  // proves it, in /app/app. A name equal to the root's own, while the root is still fresh, means here.
+  if (clean === basename(root) && isFreshDirectory(root)) return '';
   const full = join(root, clean);
   try {
     const st = statSync(full);

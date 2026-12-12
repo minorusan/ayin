@@ -84,6 +84,14 @@ function writeResult(phaseFile: string, r: ConfirmResult): void {
  */
 export async function runConfirm(phaseFile: string, spec: ConfirmSpec, signal?: AbortSignal): Promise<ConfirmResult> {
   const runs: ConfirmRun[] = [];
+  // A MISSING CWD IS THE PLAN'S FAULT, and `spawn` reports it as "bash ENOENT" — which reads like a
+  // missing shell and sends the agent after the wrong thing. Say what is actually missing.
+  if (!existsSync(spec.cwd)) {
+    const result: ConfirmResult = { state: 'failed', at: new Date().toISOString(),
+      runs: [{ cmd: spec.commands[0], code: null, output: `not run: the plan's working directory ${spec.cwd} does not exist` }] };
+    writeResult(phaseFile, result);
+    return result;
+  }
   for (const cmd of spec.commands) {
     const { code, output, timedOut, error } = await runProof(cmd, spec.cwd, getConfig('planConfirmTimeoutMs', 900_000), signal);
     const note = timedOut ? `[no answer within ${Math.round(getConfig('planConfirmTimeoutMs', 900_000) / 60_000)} min]` : error ? `[${error}]` : '';
