@@ -12,6 +12,6 @@ Read each changed file. Report only defects that make behaviour WRONG against th
 
 Each finding: file:line — what the request requires — what the code does instead.
 
-End your answer with exactly one line, the last line:
+Report by calling finish(). Its summary holds the findings and MUST end with exactly one line, the last line:
 VERDICT: APPROVE   (no defect found)
 VERDICT: REJECT    (at least one defect above)

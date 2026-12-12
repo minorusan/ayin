@@ -2249,7 +2249,10 @@ request said it throws. So after the commands pass, the worker's `finish()` star
 subagent** (`AYIN_READONLY=1`; `AYIN_PHASE_FILE` cleared so it is not taken for a worker) with the
 request (carried in the confirm spec), the phase plan and the files changed since the worker started
 (by mtime — a project need not be a repository). It reports logic defects only, as file:line against
-the request, and ends `VERDICT: APPROVE|REJECT`; no verdict is a rejection. A rejection holds the finish
+the request, and ends its `finish()` summary with `VERDICT: APPROVE|REJECT`. A review without a verdict is
+run once more (measured: a free model dropped the line one review in two, with correct findings); a
+second miss is a rejection. Read-only mode allows `finish`, `list_dir`, `find_references` and
+`expand_method` beside the read whitelist — the first reviewer was refused `finish` and ended lost. A rejection holds the finish
 with the findings (`reviewRejected.txt`); after `planReviewMax` (3) the phase ends **`rejected`** — not
 done, findings in the result — and the parent decides. A read-only agent skips the action hold and the
 no-edit account: both demand a change it may not make.

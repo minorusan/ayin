@@ -68,8 +68,16 @@ export async function reviewPhase(phaseFile: string, spec: ConfirmSpec, sinceMs:
     FILES: files.length ? files.map((f) => `- ${f}`).join('\n') : '(no file changed since the phase started)',
   });
   log('INFO', 'phase_review_start', { phase: phaseFile, files: String(files.length) });
-  const r = await runSubagent(task, { cwd: spec.cwd, readonly: true, signal });
-  const review = parseReview(r.report);
-  log('INFO', 'phase_review', { phase: phaseFile, verdict: review.verdict, toolCalls: String(r.toolCalls), ms: String(r.ms) });
+  // A REVIEW WITHOUT A VERDICT IS ASKED ONCE MORE. Measured on a free model: the findings were right
+  // and the VERDICT line was left off one review in two — counted as a rejection, a correct phase
+  // would be bounced for a formatting slip. A second miss stands as a rejection.
+  let review: PhaseReview = { verdict: 'reject', findings: '' };
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const r = await runSubagent(task, { cwd: spec.cwd, readonly: true, signal });
+    review = parseReview(r.report);
+    const missing = !/VERDICT:\s*(APPROVE|REJECT)\b/i.test(r.report);
+    log('INFO', 'phase_review', { phase: phaseFile, verdict: missing ? 'none' : review.verdict, attempt: String(attempt), toolCalls: String(r.toolCalls), ms: String(r.ms) });
+    if (!missing || signal?.aborted) break;
+  }
   return review;
 }

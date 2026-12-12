@@ -57,6 +57,13 @@ interface WhitelistEntry {
   prefix?: string;  // optional param prefix (e.g. "npm install")
 }
 
+/**
+ * Also allowed read-only, though never auto-approved elsewhere. `finish` above all: a read-only agent
+ * that cannot finish cannot report. Measured: the first phase reviewer (plan/review.ts) read every
+ * file, was refused finish three times, and was ended as lost with its verdict unsaid.
+ */
+const READONLY_EXTRA = new Set(['finish', 'list_dir', 'find_references', 'expand_method']);
+
 // Default safe tools — read-only, no side effects
 const whitelist: WhitelistEntry[] = [
   { tool: 'read_file' },
@@ -199,7 +206,7 @@ export async function checkPermission(
   }
 
   if (READONLY) {
-    const ok = isWhitelisted(tool, params);
+    const ok = READONLY_EXTRA.has(tool) || isWhitelisted(tool, params);
     log('INFO', ok ? 'permission_readonly_allow' : 'permission_readonly_deny', { tool });
     return ok ? 'allow' : 'deny';
   }
