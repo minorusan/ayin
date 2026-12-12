@@ -793,5 +793,37 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
   ok((await withTransientRetry(async () => 'ok')) === 'ok', '  → and a call that works is returned as is');
 }
 
+// ── a headless lost-restart resumes the plan instead of planning again (plan/index.ts) ───────────────
+{
+  const planMod = await import(`file://${join(DIST, 'plan', 'index.js')}`);
+  const progress = await import(`file://${join(DIST, 'plan', 'progress.js')}`);
+  const approval = await import(`file://${join(DIST, 'plan', 'approval.js')}`);
+  const root = mkdtempSync(join(tmpdir(), 'ayin-carry-'));
+  const home = process.cwd();
+  process.chdir(root);
+  try {
+    ok(planMod.carryPlanIntoRestart() === false, 'nothing planned yet → a restart has nothing to carry');
+    const phaseFile = join(root, '.ayin', 'plans', 'p-1-x.md');
+    approval.storePending({
+      request: 'investigate how x works across the repo', goal: '', projectDir: '', planPath: join(root, '.ayin', 'plans', 'p.md'),
+      mode: 'investigate', contextBody: 'BODY', cwd: process.cwd(), createdAt: new Date().toISOString(),
+      phases: [{ phase: { title: 'one', goal: 'g', doneWhen: 'd' }, steps: [], file: phaseFile }],
+    });
+    ok(planMod.resolvePlanApproval('go').input.startsWith('investigate'), 'the approval path sets up a plan to run');
+    const first = await planMod.runPlan('investigate how x works across the repo', '');
+    ok(first?.kind === 'plan' && progress.planProgressActive(), 'the approved plan runs with progress tracked');
+    ok(planMod.carryPlanIntoRestart() === true, 'a restart with an active plan carries it');
+    const again = await planMod.runPlan('investigate how x works across the repo\n\n---\n\nREPORT', '');
+    ok(again === first && progress.planProgressActive(), 'the restarted turn gets the SAME plan and its progress, no new plan');
+    process.env.AYIN_PLAN = '0';
+    const fresh = await planMod.runPlan('an unrelated request', '');
+    ok(fresh === null && !progress.planProgressActive() && planMod.carryPlanIntoRestart() === false, 'an ordinary next turn plans afresh and leaves nothing to carry');
+  } finally {
+    delete process.env.AYIN_PLAN;
+    process.chdir(home);
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 console.log(fails ? `\nplan check: ${fails} FAILED` : '\nplan check: all passed');
 process.exit(fails ? 1 : 0);

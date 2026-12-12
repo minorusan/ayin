@@ -105,7 +105,7 @@ import {
   approvalNotice, approvalRequired, clearPending, loadPending, planSummary, readAnswer, storePending, unclearNotice,
   type PendingPhase, type PendingPlan,
 } from './approval.js';
-import { beginPlanProgress, endPlanProgress, type PhaseRuntime } from './progress.js';
+import { beginPlanProgress, endPlanProgress, planProgressActive, type PhaseRuntime } from './progress.js';
 import { writeConfirmSpec } from './confirm.js';
 import type { PlanExecutor } from '../executors/types.js';
 import { rulesMessages } from '../rules.js';
@@ -231,6 +231,26 @@ let turnKind: RequestKind | null = null;
 
 export function turnRequestKind(): RequestKind | null {
   return turnKind;
+}
+
+/**
+ * A HEADLESS RESTART RESUMES THE PLAN; IT DOES NOT WRITE A NEW ONE.
+ *
+ * A lost agent is relaunched in the same process with `originalTask + report` as its input
+ * (`agent/endings.ts`). That input went through `runPlan` like any other: progress was wiped, triage ran
+ * on 28k characters of request-plus-report, and a fresh plan was drafted. Measured: two phases that
+ * had passed their confirm commands and review were planned again from scratch, and the survey called
+ * the existing project "greenfield". The plan on disk and the phase states in `progress.ts` are exactly
+ * what the restarted agent needs, so they are carried across the restart unchanged.
+ */
+let lastPlan: PlanResult | null = null;
+let carried: PlanResult | null = null;
+
+/** Called by the lost-relaunch: the next `runPlan` returns this turn's plan with its progress intact. */
+export function carryPlanIntoRestart(): boolean {
+  if (!lastPlan || lastPlan.kind !== 'plan' || !planProgressActive()) return false;
+  carried = lastPlan;
+  return true;
 }
 
 /**
@@ -512,6 +532,15 @@ async function explorePhase(phase: PlanPhase, ctx: ProjectContext): Promise<stri
  * then proceeds exactly as it does today, because a failed planner must never block a request.
  */
 export async function runPlan(userInput: string, goal: string): Promise<PlanResult | null> {
+  if (carried) {
+    const plan = carried;
+    carried = null;
+    turnKind = plan.mode === 'investigate' ? 'investigate' : 'build';
+    log('INFO', 'plan_resumed_after_restart', { plan: plan.path });
+    addMessage('system', `Restart resumes ${shortPath(plan.path, process.cwd())} — phases already passed stay passed.`);
+    return plan;
+  }
+  lastPlan = null;
   // Every turn starts with no progress and no verdict — including one that is about to establish
   // both, and including one that was never planned at all.
   endPlanProgress();
@@ -558,6 +587,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
         },
       });
     }
+    lastPlan = plan;
     return plan;
   }
 
@@ -1128,7 +1158,8 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
     if (runtime.length) {
       beginPlanProgress({ planPath: path, cwd: projectRoot, phases: runtime.map((p): PhaseRuntime => ({ ...p, state: 'pending', verification: null, confirm: null, replanned: false })), input: planInput });
     }
-    return { kind: 'plan', path, body: contextBody.trim(), features: t.features, phaseCount: phased?.phases.length ?? 0, mode };
+    lastPlan = { kind: 'plan', path, body: contextBody.trim(), features: t.features, phaseCount: phased?.phases.length ?? 0, mode };
+    return lastPlan;
   } catch (err) {
     log('WARN', 'plan_failed', { error: err instanceof Error ? err.message : String(err) });
     return null;

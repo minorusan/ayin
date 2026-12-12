@@ -13,6 +13,7 @@ import { addMessage, HEADLESS } from '../ui.js';
 import { log } from '../log.js';
 import { verifyAttempts } from '../skeptic-pass.js';
 import { lostReport, restartDepth, restartExhausted, unverifiedReport } from '../lost.js';
+import { carryPlanIntoRestart } from '../plan/index.js';
 import { getPrompt } from '../prompts.js';
 import { finishPlanProgress } from '../plan/progress.js';
 import { st, conversationWindow } from './state.js';
@@ -253,6 +254,7 @@ export async function afterLoop(turn: TurnState, userInput: string, maxRounds: n
     }
     log('WARN', 'agent_lost_relaunch', { round: String(st.lostAtRound), changed: changed === null ? 'unreadable' : String(changed.length), depth: String(restartDepth()) });
     addMessage('system', `lost at round ${st.lostAtRound} (${st.lostWhy}) — restart ${restartDepth()} with a report and a narrowed mandate`);
+    carryPlanIntoRestart();
     st.lostAtRound = -1;
     return `${userInput}\n\n---\n\n${report}`;
   }

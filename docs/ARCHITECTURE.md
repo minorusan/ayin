@@ -3813,6 +3813,13 @@ agent knows earlier restarts did not break the pattern. `resetLost()` runs in `r
   "sober" means. Same process, so nothing depends on how ayin was launched — which matters inside a
   benchmark container where the parent command is not ours to re-issue. The new prompt is the original
   **plus the report**, so the next agent starts with something instead of from nothing.
+- **Headless with a plan running** — the restart **resumes the plan; it does not plan again.**
+  `carryPlanIntoRestart()` hands the turn's plan to the next `runPlan`, which returns it as is: no
+  triage, no new document, and `progress.ts` keeps every phase's state, so phases that passed their
+  confirm commands and review stay passed and the plan hold still holds on the open ones. Before this,
+  the composed input (request + report, 28k characters) was triaged and planned from scratch — a run
+  lost after two approved phases spent its next minutes replanning them, with the survey calling the
+  existing project "greenfield". An ordinary next turn still plans afresh; only the relaunch carries.
 
 **Two mandates, because "verify the fix" is an instruction about nothing when there is no fix:**
 
