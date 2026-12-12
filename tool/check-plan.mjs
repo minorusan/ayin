@@ -815,9 +815,25 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
     ok(planMod.carryPlanIntoRestart() === true, 'a restart with an active plan carries it');
     const again = await planMod.runPlan('investigate how x works across the repo\n\n---\n\nREPORT', '');
     ok(again === first && progress.planProgressActive(), 'the restarted turn gets the SAME plan and its progress, no new plan');
+    // The parent may not edit while a phase is open (agent/admit.ts) — the phase above has no steps,
+    // so it counts as done; a phase with a step is what holds.
+    const { planEditRefusal } = await import(`file://${join(DIST, 'agent', 'admit.js')}`);
+    ok(planEditRefusal('write_file') === null, 'a plan whose phases are all done does not refuse edits');
+    approval.storePending({
+      request: 'investigate how x works across the repo', goal: '', projectDir: '', planPath: join(root, '.ayin', 'plans', 'q.md'),
+      mode: 'investigate', contextBody: 'BODY', cwd: process.cwd(), createdAt: new Date().toISOString(),
+      phases: [{ phase: { id: 1, title: 'ui', goal: 'g', doneWhen: 'd' }, steps: [step({})], file: phaseFile }],
+    });
+    planMod.resolvePlanApproval('go');
+    await planMod.runPlan('investigate how x works across the repo', '');
+    const refusal = planEditRefusal('write_file');
+    ok(/phase 1 ui/.test(refusal ?? '') && refusal.includes(phaseFile), 'while a phase is open, write_file is refused and the refusal names the phase to dispatch', refusal ?? 'null');
+    ok(planEditRefusal('str_replace') !== null, '  → str_replace too');
+    ok(planEditRefusal('read_file') === null && planEditRefusal('bash') === null && planEditRefusal('subagent') === null, '  → reading, bash and subagent stay allowed');
     process.env.AYIN_PLAN = '0';
     const fresh = await planMod.runPlan('an unrelated request', '');
     ok(fresh === null && !progress.planProgressActive() && planMod.carryPlanIntoRestart() === false, 'an ordinary next turn plans afresh and leaves nothing to carry');
+    ok(planEditRefusal('write_file') === null, 'with no plan running, edits are not refused');
   } finally {
     delete process.env.AYIN_PLAN;
     process.chdir(home);

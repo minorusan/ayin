@@ -1,0 +1,1 @@
+{{TOOL}} is refused: a plan phase is open, and while one is, edits belong to the phase worker so your context stays free for arbitration. Dispatch phase {{PHASE}} with subagent(plan="{{FILE}}") and a task naming what is wrong; you may still read files and run read-only commands to decide what to tell it.

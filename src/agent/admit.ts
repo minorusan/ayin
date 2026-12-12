@@ -14,7 +14,8 @@ import { lostNudge, noteCall } from '../lost.js';
 import { deniedWithoutAsking, checkPermission } from '../permissions.js';
 import { artifactFor, readArtifact } from '../artifacts.js';
 import { getPrompt } from '../prompts.js';
-import { arbiterMode, withheldRedirect } from '../subagents.js';
+import { arbiterMode, isSubagent, subagentsAllowed, withheldRedirect } from '../subagents.js';
+import { unconfirmedPhases } from '../plan/progress.js';
 import { guardCheck, guardNoteDenied } from '../tool-guard.js';
 import { st } from './state.js';
 import { paramPreviewOf } from './dispatch.js';
@@ -139,6 +140,26 @@ export async function admitToolCall(turn: TurnState, c: RoundCtx, tcIdx: number,
     pushToWindow('assistant', textPrefix ? `${textPrefix}\n[Called ${name}]` : `[Called ${name}]`);
     noteRanCall(name, JSON.stringify(params).slice(0, 80), false, redirect);
     pushToWindow('user', renderToolResult(`Error: ${redirect}`));
+    return 'next';
+  }
+  /**
+   * WHILE PLAN PHASES ARE OPEN, THE PARENT DOES NOT EDIT.
+   *
+   * `planContext.txt` already said "do not work the phases yourself", and the parent did anyway: on a
+   * five-phase Flutter run it wrote and patched `lib/main.dart` itself through the UI phase, spent its
+   * window on compile errors no phase worker ever saw, and was declared lost. A sentence in a long
+   * prompt loses to a full context; a refused call arrives at the moment the rule is broken. Only the
+   * two editing primitives are refused — reading, `bash` (analyze, test) and `subagent` stay — and only
+   * while a phase is unconfirmed and `subagent` exists to hand it to.
+   */
+  const planRefusal = planEditRefusal(name);
+  if (planRefusal) {
+    setAgentStatus('');
+    addMessage('system', `${name}: refused — a plan phase is open, dispatch it`);
+    log('INFO', 'plan_edit_refused', { tool: name });
+    pushToWindow('assistant', textPrefix ? `${textPrefix}\n[Called ${name}]` : `[Called ${name}]`);
+    noteRanCall(name, JSON.stringify(params).slice(0, 80), false, 'refused: plan phase open');
+    pushToWindow('user', renderToolResult(`Error: ${planRefusal}`));
     return 'next';
   }
   if (!tool) {
@@ -334,4 +355,15 @@ export async function admitToolCall(turn: TurnState, c: RoundCtx, tcIdx: number,
   }
 
   return { name, params, tool, guard, textPrefix, paramPreview };
+}
+
+const PLAN_HELD_TOOLS = new Set(['write_file', 'str_replace']);
+
+/** The refusal for a parent editing while a plan phase is open, or null when the edit may run. */
+export function planEditRefusal(name: string): string | null {
+  if (!PLAN_HELD_TOOLS.has(name) || isSubagent() || !subagentsAllowed()) return null;
+  const open = unconfirmedPhases();
+  if (!open.length) return null;
+  const next = open[0];
+  return getPrompt('planEditRefused', { TOOL: name, PHASE: `${next.phase.id} ${next.phase.title}`, FILE: next.file });
 }

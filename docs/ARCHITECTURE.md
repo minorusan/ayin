@@ -2264,6 +2264,18 @@ with the findings (`reviewRejected.txt`); after `planReviewMax` (3) the phase en
 done, findings in the result — and the parent decides. A read-only agent skips the action hold and the
 no-edit account: both demand a change it may not make.
 
+#### While a phase is open, the parent does not edit (`agent/admit.ts` `planEditRefusal`)
+
+The parent's `write_file` and `str_replace` are refused while any phase is unconfirmed
+(`unconfirmedPhases()`), and the refusal (`planEditRefused.txt`) names the next open phase and its plan
+file to dispatch. Reading, `bash` and `subagent` stay — the parent still reads, runs `flutter analyze`,
+and decides what to tell the worker. Not applied in a subagent, nor when `subagent` is switched off
+(then `planContext.txt` tells the parent to work the phases itself). `planContext.txt` states the rule
+too, but the prompt alone did not hold: on a five-phase Flutter run the parent wrote and patched
+`lib/main.dart` itself through the UI phase, spent its window on compile errors no phase worker or
+review ever saw, and was declared lost. The edits belong to the worker, whose context is spent on
+that phase alone.
+
 #### A failed phase re-plans the phases after it
 
 Plan-then-execute with no back-edge: `planContext.txt` said "if a step turns out to be wrong, say which

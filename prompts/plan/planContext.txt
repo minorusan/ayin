@@ -10,6 +10,8 @@ When you work:
   order, call `subagent` with a task describing that phase's goal and `plan` set to its plan file — the
   subagent reads the file, does the whole stage, and reports back. Check its report before starting the
   next phase; a report with zero tool calls means nothing was built.
+- While a phase is open, write_file and str_replace are refused for you: a fix, however small, goes
+  back to that phase's subagent. This keeps your context for arbitration.
 - A phase is done when its "done when" line is true, not when its files exist.
 - {{PHASE_RULE}}
 - Pass a `plan` path exactly as printed above. A path you assembled yourself is a phase that does not
