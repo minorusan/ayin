@@ -13,6 +13,7 @@ import { st } from './state.js';
 import { reportPath, writeHandoff } from './endings.js';
 import { treeDiff, treeChangedFiles, ayinWrote } from './tree.js';
 import { getPrompt } from '../prompts.js';
+import { undispatchedPhases } from '../plan/progress.js';
 import { Flow, RoundCtx, TurnState, PASS_ROUNDS_WHEN_UNBOUNDED, DIFF_REVIEW_MAX_CHARS } from './turn-state.js';
 import { pushToWindow } from './window.js';
 import { rulesReviewDue, askRulesReview } from './rules-review.js';
@@ -87,6 +88,26 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    * "Nothing changed" also covers a git operation that leaves a clean tree (a merge, a commit); the hold
    * costs that case one round, answered in one sentence.
    */
+  /**
+   * A PLAN IS A CHECKLIST, NOT A STORY. Measured: six phases planned, phase 1 dispatched, then finish()
+   * with a handoff narrating phases 2–5 as built and verified — none was started, 20 of 44 hidden tests
+   * passed. Asked of plan state, not of git: that run's /app had no repository, so every tree-based
+   * door above and below was blind.
+   *
+   * Held while phases remain undispatched, re-armed only when the count SHRANK since the last hold —
+   * so a model that works through the plan is held at each premature exit, and one that dispatches
+   * nothing between two finish() calls is honoured on the second, with its reason.
+   */
+  const open = undispatchedPhases();
+  if (open.length > 0 && (st.planHoldOpen < 0 || open.length < st.planHoldOpen)) {
+    st.planHoldOpen = open.length;
+    log('INFO', 'plan_hold', { round: String(round), open: open.map((p) => String(p.phase.id)).join(',') });
+    pushToWindow('user', renderToolResult(getPrompt('planHold', {
+      PHASES: open.map((p) => `- phase ${p.phase.id} ${p.phase.title}: ${p.file}`).join('\n'),
+    })));
+    pushMessage('assistant', '[tool: finish(...) — held: plan phases not started]');
+    return 'continue';
+  }
   const action = requestedAction(st.currentGoal);
   if (!st.actionHoldAsked && action && !treeUnreadable && changed.length === 0) {
     st.actionHoldAsked = true;

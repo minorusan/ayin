@@ -53,6 +53,8 @@ export const st = {
   noEditReportAsked: false,
   /** finish() was held once because the request asked for an action and nothing changed — see finish.ts. */
   actionHoldAsked: false,
+  /** Undispatched plan phases when finish() was last held for them, or -1 — see finish.ts. */
+  planHoldOpen: -1,
   /** The diff has been shown at the door this turn. Only ever goes true — see the review block. */
   diffReviewShown: false,
   /** The round the clap fired on, or -1. Read once after the loop — see the branch there. */

@@ -1,0 +1,3 @@
+Not done: these plan phases were never started. A phase is done only when its work exists on disk and its checks ran — not when it is described.
+{{PHASES}}
+Dispatch the next one with subagent now. If one cannot or must not be done, call finish() again naming which and why; that answer is accepted.

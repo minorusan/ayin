@@ -21,9 +21,14 @@
  *      rewritten in place. Bounded by `planReplans`, because a replan that can loop is worse than the
  *      drift it corrects — the same bound, for the same reason, as `planRepairPasses`.
  *
- * NOTHING HERE BLOCKS THE TURN. A verification that cannot run, a replan that will not draft, a phase
+ * NOTHING HERE FAILS THE TURN. A verification that cannot run, a replan that will not draft, a phase
  * file that cannot be rewritten: each is reported and the work continues. The gate this belongs to is
  * QA, and a planner that can fail a turn is a planner nobody leaves switched on.
+ *
+ * ONE THING HERE HOLDS IT: `undispatchedPhases`, read by finish.ts. Measured on a build-from-spec
+ * task: six phases planned, phase 1 handed to a subagent, then finish() at round 14 with a handoff
+ * describing phases 2–5 as built and tested — none had been started. A hold is not a failure: it is
+ * one more round, and finish.ts honours the next finish() unless a phase was dispatched in between.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -190,6 +195,12 @@ async function replanRemaining(failed: PhaseRuntime): Promise<string> {
   return `RE-PLANNED: phase${rewritten.length === 1 ? '' : 's'} ${rewritten.join(', ')} ${rewritten.length === 1 ? 'was' : 'were'} `
     + 'drafted before this failure and have been rewritten against it. Their plan files on disk are new — '
     + 'the subagent you hand them to reads the file, so pass the same path and it gets the new version.';
+}
+
+/** Phases with steps that nothing has worked yet — never handed to `subagent`. */
+export function undispatchedPhases(): PhaseRuntime[] {
+  if (!state) return [];
+  return state.phases.filter((p) => p.state === 'pending' && p.steps.length > 0);
 }
 
 /** Anything still unverified, checked once before the turn ends. Returns '' when there is nothing to say. */
