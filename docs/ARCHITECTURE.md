@@ -2234,10 +2234,12 @@ phases 2–5 had never been dispatched. Separately, all 19 of phase 1's `verifyC
 
 #### A gateway cooling pause is a schedule, not an error (`connection.ts`)
 
-A gateway may pause its GPU after sustained load and answer `/api/generate` with `503
-{code: "gpu_cooling", retryAfterS, resumesAt}`. `llmChat` waits `retryAfterS` (+2 s), says so as a system
-message, and resends — not counted as a retry attempt, abortable like any call, at most 6 waits per call.
-A `gpu_cooling` without a usable `retryAfterS` fails loud. Any other 503 keeps the ordinary retry.
+A gateway may pause its queue while its machine is too hot and answer `/api/generate` with `503
+{code: "gpu_cooling", retryAfterS, error}`. The pause lifts at a temperature, not a time, so `llmChat`
+waits `retryAfterS`, says so (with the gateway's `error` text) as a system message, and asks again — not
+counted as a retry attempt, abortable like any call, bounded by total time: after `COOLING_MAX_MIN` (60)
+minutes of cooling in one call it fails loud. A `gpu_cooling` without a usable `retryAfterS` fails loud.
+Any other 503 keeps the ordinary retry.
 
 #### A provider outage costs a wait, not the turn (`llm/transient.ts`)
 
