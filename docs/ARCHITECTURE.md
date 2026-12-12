@@ -2232,6 +2232,13 @@ phases 2–5 had never been dispatched. Separately, all 19 of phase 1's `verifyC
   plan, the round budget, or the parent's own `finish(stuck=…)`, which ends the turn as stuck (`plan_stuck`). A phase with no spec (an
   investigation, an older plan) is done once worked.
 
+#### A gateway cooling pause is a schedule, not an error (`connection.ts`)
+
+A gateway may pause its GPU after sustained load and answer `/api/generate` with `503
+{code: "gpu_cooling", retryAfterS, resumesAt}`. `llmChat` waits `retryAfterS` (+2 s), says so as a system
+message, and resends — not counted as a retry attempt, abortable like any call, at most 6 waits per call.
+A `gpu_cooling` without a usable `retryAfterS` fails loud. Any other 503 keeps the ordinary retry.
+
 #### A provider outage costs a wait, not the turn (`llm/transient.ts`)
 
 Measured: a phase subagent 37 rounds in got `openrouter 502`; the SDK's two retries landed in the same

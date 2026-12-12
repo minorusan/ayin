@@ -57,6 +57,7 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { log as fileLog } from './log.js';
 import { liveLlm } from './live-mirror.js';
+import { addMessage } from './ui/index.js';
 import { getConfigString } from './prompts.js';
 
 /**
@@ -198,6 +199,7 @@ export async function llmChat(
   // Per call, never global: the caller decided. Dropped for the rest of this call if the endpoint refuses.
   let think = opts.thinking === true;
 
+  let coolingWaits = 0;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const controller = new AbortController();
     activeLlmController = controller;
@@ -251,6 +253,31 @@ export async function llmChat(
 
       if (!res.ok) {
         const errBody = await res.text();
+        /**
+         * THE GPU IS COOLING — wait, do not fail. The gateway pauses the card after sustained load
+         * (its duty cycle) and answers `503 {code:"gpu_cooling", retryAfterS}` meanwhile. That is a
+         * schedule, not an error: the request waits out the pause and goes again, without spending an
+         * attempt. Interruptible — Ctrl+C aborts `activeLlmController`, which is this controller.
+         * Bounded at 6 waits per call so a gateway that never stops cooling still ends the call loud.
+         */
+        const cooling = res.status === 503 ? gpuCoolingOf(errBody) : null;
+        if (cooling && coolingWaits < 6) {
+          coolingWaits++;
+          const waitS = cooling.retryAfterS + 2;
+          fileLog('WARN', 'llm_gpu_cooling', { waitS: String(waitS), resumesAt: cooling.resumesAt, wait: String(coolingWaits) });
+          addMessage('system', `GPU cooling pause on the gateway — waiting ${Math.ceil(waitS / 60)} min (until ${new Date(Date.now() + waitS * 1000).toLocaleTimeString()}), then resuming.`);
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, waitS * 1000);
+            controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+          });
+          if (controller.signal.aborted) {
+            const e = new Error('aborted while waiting out the GPU cooling pause');
+            e.name = 'AbortError';
+            throw e;
+          }
+          attempt--;
+          continue;
+        }
         /**
          * THINKING REFUSED IS NOT A FAILED CALL. The endpoint answers 400 when the preset's think toggle
          * is off or the model cannot think — it never silently answers without. The turn should not
@@ -333,6 +360,16 @@ export async function llmChat(
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
 }
 
+
+/** The gateway's cooling refusal (`503 {code:"gpu_cooling", retryAfterS}`), or null for any other 503. */
+function gpuCoolingOf(body: string): { retryAfterS: number; resumesAt: string } | null {
+  let j: { code?: string; retryAfterS?: number; resumesAt?: string };
+  try { j = JSON.parse(body); } catch { return null; } // not JSON: an ordinary 503, handled below
+  if (j.code !== 'gpu_cooling') return null;
+  const s = Number(j.retryAfterS);
+  if (!(Number.isFinite(s) && s > 0)) throw new Error(`gateway sent gpu_cooling without a usable retryAfterS: ${body.slice(0, 200)}`);
+  return { retryAfterS: s, resumesAt: String(j.resumesAt ?? '') };
+}
 
 /**
  * A ROUND THAT MUST END IN A TOOL CALL — the endpoint's OpenAI-compatible route, `tool_choice: required`.
