@@ -13,7 +13,8 @@ import { st } from './state.js';
 import { reportPath, writeHandoff } from './endings.js';
 import { treeDiff, treeChangedFiles, ayinWrote } from './tree.js';
 import { getPrompt } from '../prompts.js';
-import { undispatchedPhases } from '../plan/progress.js';
+import { unconfirmedPhases } from '../plan/progress.js';
+import { readConfirmSpec, recordStuck, renderFailure, runConfirm } from '../plan/confirm.js';
 import { Flow, RoundCtx, TurnState, PASS_ROUNDS_WHEN_UNBOUNDED, DIFF_REVIEW_MAX_CHARS } from './turn-state.js';
 import { pushToWindow } from './window.js';
 import { rulesReviewDue, askRulesReview } from './rules-review.js';
@@ -53,6 +54,18 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    */
   const treeUnreadable = changedOrNull === null;
   const changed = changedOrNull ?? [];
+  /**
+   * A SUBAGENT WORKING A PLAN PHASE — see `plan/confirm.ts`. It finishes when ayin has run the phase's
+   * confirm commands and every one passed, or when it says it is stuck. Stuck is honoured at once and
+   * skips every other door: an agent that has said "I cannot" is not asked to prove itself again.
+   */
+  const phaseFile = process.env.AYIN_PHASE_FILE ?? '';
+  const confirmSpec = phaseFile ? readConfirmSpec(phaseFile) : null;
+  const stuck = confirmSpec ? String(params.stuck ?? '').trim() : '';
+  if (stuck) {
+    recordStuck(phaseFile, stuck);
+    log('INFO', 'phase_stuck', { round: String(round), reason: stuck.slice(0, 200) });
+  }
   /**
    * THE EXIT IS GATED ON A PROOF ATTEMPT — once per turn. See `skeptic-pass.ts`.
    *
@@ -98,32 +111,39 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    * so a model that works through the plan is held at each premature exit, and one that dispatches
    * nothing between two finish() calls is honoured on the second, with its reason.
    */
-  const open = undispatchedPhases();
+  const open = unconfirmedPhases();
   if (open.length > 0 && (st.planHoldOpen < 0 || open.length < st.planHoldOpen)) {
     st.planHoldOpen = open.length;
-    log('INFO', 'plan_hold', { round: String(round), open: open.map((p) => String(p.phase.id)).join(',') });
+    log('INFO', 'plan_hold', { round: String(round), open: open.map((p) => `${p.phase.id}:${p.state}`).join(',') });
+    const status = (p: (typeof open)[number]): string => p.state === 'pending'
+      ? 'not started'
+      : p.confirm?.state === 'stuck'
+        ? `stuck — ${p.confirm.reason ?? ''}`
+        : p.confirm ? 'a confirm command failed' : 'its confirm commands never ran';
     pushToWindow('user', renderToolResult(getPrompt('planHold', {
-      PHASES: open.map((p) => `- phase ${p.phase.id} ${p.phase.title}: ${p.file}`).join('\n'),
+      PHASES: open.map((p) => `- phase ${p.phase.id} ${p.phase.title} (${status(p)}): ${p.file}`).join('\n'),
     })));
-    pushMessage('assistant', '[tool: finish(...) — held: plan phases not started]');
+    pushMessage('assistant', '[tool: finish(...) — held: plan phases not confirmed]');
     return 'continue';
   }
   const action = requestedAction(st.currentGoal);
-  if (!st.actionHoldAsked && action && !treeUnreadable && changed.length === 0) {
+  if (!stuck && !st.actionHoldAsked && action && !treeUnreadable && changed.length === 0) {
     st.actionHoldAsked = true;
     st.noEditReportAsked = true; // one question at this door, not two
     log('INFO', 'action_hold', { round: String(round), action });
     pushToWindow('user', renderToolResult(getPrompt('actionHold', { ACTION: action })));
     return 'continue';
   }
-  if (!st.noEditReportAsked && !treeUnreadable && changed.length === 0 && !/\S/.test(String(params.cause ?? ''))) {
+  if (!stuck && !st.noEditReportAsked && !treeUnreadable && changed.length === 0 && !/\S/.test(String(params.cause ?? ''))) {
     st.noEditReportAsked = true;
     log('INFO', 'no_edit_report_requested', { round: String(round) });
     pushToWindow('user', renderToolResult(getPrompt('noEditAccount')));
     return 'continue';
   }
 
-  if (!inSkepticPass()) {
+  if (stuck) {
+    // leaving: no proof attempt is asked of an agent that has said it cannot
+  } else if (!inSkepticPass()) {
     const inj = skepticInjection({
       changedFiles: changed.filter((f) => f.path).map((f) => f.path),
       provenSinceEdit: st.succeededAtRound > st.mutatedAtRound,
@@ -144,7 +164,7 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    * after the review, then left through `finish` with none of them checked. Same bound, same prompt;
    * the finish is held, not refused. See rules-review.ts.
    */
-  if (rulesReviewDue(turn)) {
+  if (!stuck && rulesReviewDue(turn)) {
     pushMessage('assistant', '[tool: finish(...) — held for the rules review]');
     askRulesReview(turn, round, 'finish', String(params.summary ?? ''));
     return 'continue';
@@ -179,7 +199,7 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
     st.diffReviewShown = true;
     log('INFO', 'diff_review_skipped', { round: String(round), files: String(changed.length), why: 'every change was an edit-tool diff the model saw' });
   }
-  if (!st.diffReviewShown && changed.length > 0) {
+  if (!stuck && !st.diffReviewShown && changed.length > 0) {
     st.diffReviewShown = true;
     /**
      * THE DIFF MUST BE WHAT SHIPS, AND `git diff` IS NOT.
@@ -218,6 +238,20 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    * So the count alone is not evidence either: a file can be touched and end up byte-identical.
    * Say which files, and say when nothing survived in them.
    */
+  /**
+   * THE CONFIRM COMMANDS RUN LAST, at the door, so what they prove is the tree being handed over — a
+   * door above that sent the agent back to edit would otherwise leave a stale pass on record.
+   * Held every time they fail: the way out is a pass, `stuck`, or the round budget.
+   */
+  if (confirmSpec && !stuck) {
+    const r = await runConfirm(phaseFile, confirmSpec, st.turnAbort?.signal);
+    if (r.state !== 'passed') {
+      log('INFO', 'phase_confirm_hold', { round: String(round) });
+      pushToWindow('user', renderToolResult(getPrompt('confirmFailed', { FAILURE: renderFailure(r) })));
+      pushMessage('assistant', '[tool: finish(...) — held: a confirm command failed]');
+      return 'continue';
+    }
+  }
   // Written beside the run, because the container is thrown away and the transcript is not indexed.
   if (!treeUnreadable && changed.length === 0) {
     try {

@@ -1,3 +1,3 @@
-Not done: these plan phases were never started. A phase is done only when its work exists on disk and its checks ran — not when it is described.
+Not done: these plan phases are not confirmed. A phase is done only when ayin ran its confirm commands and every one passed — not when it is described.
 {{PHASES}}
-Dispatch the next one with subagent now. If one cannot or must not be done, call finish() again naming which and why; that answer is accepted.
+Dispatch or re-dispatch the next one with subagent now. If one cannot or must not be done, call finish() again naming which and why; that answer is accepted.

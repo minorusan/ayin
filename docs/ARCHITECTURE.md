@@ -2207,6 +2207,30 @@ would otherwise reach the end with every check unrun.
 checks passed, failed, unverified — into the turn's volatile block beside the plan, and it is empty
 until something has happened, so a turn that has not started a phase pays nothing for it.
 
+#### A phase is done when its confirm commands passed (`plan/confirm.ts`)
+
+Measured on a build-from-spec task: phase 1 handed to a subagent, then the parent called `finish()` with a
+handoff saying analyze was clean, the tests passed and the APK built. None of those commands had run;
+phases 2–5 had never been dispatched. Separately, all 19 of phase 1's `verifyCmd`s were written as
+`cd app && …` / `test -f app/lib/…` while running inside `app/` — every one failed on the path.
+
+- **The planner owes `confirm`** — the build and test commands that prove the phase, REQUIRED for a build
+  plan. `validateConfirm` refuses an empty list, a refused command, a `cd` into a directory that neither
+  exists nor holds a file the plan creates, and a path prefixed with the project's own directory name —
+  on `confirm` and on every step's `verifyCmd`. Written beside the phase file as `<phase>.confirm.json`.
+- **The subagent cannot finish until they pass.** It is started with `AYIN_PHASE_FILE`; at its `finish()`
+  ayin runs the commands (`planConfirmTimeoutMs`, 15 min each, stop at the first failure), writes
+  `<phase>.result.json`, and holds the finish with the failing output (`confirmFailed.txt`) every time
+  one fails. They run LAST among the doors, so a door that sent the agent back to edit cannot leave a
+  stale pass on record. **`finish(stuck=…)` is the way out**: honoured at once, skipping every other door,
+  recorded as `stuck` with the reason and the last runs.
+- **The parent counts a phase done only when that result says `passed`** and is newer than the dispatch.
+  `notePhaseWorked` reports a stuck or failed phase and triggers the replan below; step checks run only
+  after a pass. `finish.ts` holds the parent's `finish()` while `unconfirmedPhases()` is non-empty
+  (`planHold.txt`, naming each phase's state), re-armed only when the count shrank — two `finish()` calls
+  with no phase confirmed between them end the turn, with the reason given. A phase with no spec (an
+  investigation, an older plan) is done once worked.
+
 #### A failed phase re-plans the phases after it
 
 Plan-then-execute with no back-edge: `planContext.txt` said "if a step turns out to be wrong, say which

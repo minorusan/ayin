@@ -90,8 +90,11 @@ export interface PhaseVerification {
   results: StepVerification[];
 }
 
-/** Run one command through the platform shell, bounded in time and in output. */
-function run(cmd: string, cwd: string, signal?: AbortSignal): Promise<{ code: number | null; output: string; timedOut: boolean; error: string }> {
+/**
+ * Run one command through the platform shell, bounded in time and in output. Exported for
+ * `confirm.ts`, whose phase-level build and test commands need a longer bound than a step's proof.
+ */
+export function runProof(cmd: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; output: string; timedOut: boolean; error: string }> {
   return new Promise((resolve) => {
     let child;
     try {
@@ -116,7 +119,7 @@ function run(cmd: string, cwd: string, signal?: AbortSignal): Promise<{ code: nu
       signal?.removeEventListener('abort', onAbort);
       resolve({ code, output: out.slice(-OUTPUT_CAP).trim(), timedOut, error });
     };
-    const timer = setTimeout(() => { killTree(child); finish(null, true); }, TIMEOUT_MS());
+    const timer = setTimeout(() => { killTree(child); finish(null, true); }, timeoutMs);
     const onAbort = (): void => { killTree(child); finish(null, false, 'the turn was cancelled'); };
     signal?.addEventListener('abort', onAbort, { once: true });
     child.on('error', (err) => finish(null, false, err.message));
@@ -144,7 +147,7 @@ export async function verifySteps(steps: PlanStep[], cwd: string, signal?: Abort
       continue;
     }
     const started = Date.now();
-    const { code, output, timedOut, error } = await run(cmd, cwd, signal);
+    const { code, output, timedOut, error } = await runProof(cmd, cwd, TIMEOUT_MS(), signal);
     const state: StepVerification['state'] = timedOut || error ? 'unverified' : code === 0 ? 'passed' : 'failed';
     log('INFO', 'plan_verify', { step: String(step.id), state, code: String(code ?? ''), ms: String(Date.now() - started) });
     results.push({

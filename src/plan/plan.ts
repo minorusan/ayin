@@ -47,7 +47,7 @@ import { setActivityDetail } from '../activity.js';
 import { checkDeliverables, patternMatchesPath } from '../executors/deliverables.js';
 import type { Deliverable, PlanExecutor, ProjectContext } from '../executors/types.js';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, isAbsolute, join, resolve } from 'node:path';
 import { verifyCommandRefusal } from './verify.js';
 import { rulesMessages } from '../rules.js';
 
@@ -84,6 +84,8 @@ export interface PlanStep {
 export interface ActionablePlan {
   steps: PlanStep[];
   gaps: string[];
+  /** The build and test commands that prove the whole plan landed — run by ayin, see `plan/confirm.ts`. */
+  confirm: string[];
   /** The plan as markdown — what goes on disk and into the turn's `<plan>` block. */
   markdown: string;
   /** How many model calls it took: 1 when the first draft validated, more when it was repaired. */
@@ -398,8 +400,52 @@ export function inferDependencies(steps: PlanStep[]): PlanStep[] {
   });
 }
 
+/** Where a plan's commands run: the project the planner was pointed at. */
+export function planRoot(ctx: ProjectContext): string {
+  return ctx.targetDir ? join(ctx.root, ctx.targetDir) : ctx.root;
+}
+
+/**
+ * The phase's `confirm` commands, judged before anything is required to pass them.
+ *
+ * WHY THE `cd` CHECK. Measured: every check in a phase was written as `cd app && …` / `test -f
+ * app/lib/…` while the commands ran INSIDE `app/` — 19 of 19 failed on the path, including checks for
+ * files that had been written correctly. A gate built on commands like that holds a subagent that has
+ * done its job. A `cd` target must exist now or be the directory of a file this plan creates, and a
+ * path that starts with the project's own directory name is that same mistake without the `cd`.
+ * Applied to the steps' `verifyCmd`s too — that is where it was measured.
+ */
+export function validateConfirm(confirm: string[], steps: PlanStep[], root: string, mode: PlanMode = 'build'): string[] {
+  if (mode === 'investigate') return [];
+  if (confirm.length === 0) {
+    return ['confirm is empty — name the build and test commands that prove this plan landed (e.g. the analyzer, the test run, the build)'];
+  }
+  const errors: string[] = [];
+  const created = steps.flatMap((st) => st.files.map((p) => resolve(root, p)));
+  const self = `${basename(root)}/`;
+  const where = (label: string, cmd: string): void => {
+    for (const m of cmd.matchAll(/(?:^|&&|;|\|\|)\s*cd\s+([^\s;&|]+)/g)) {
+      const target = m[1].replace(/^["']|["']$/g, '');
+      const dir = isAbsolute(target) ? target : resolve(root, target);
+      if (existsSync(dir) || created.some((p) => p.startsWith(`${dir}/`))) continue;
+      errors.push(`${label} ${JSON.stringify(cmd)} changes into ${target}, which does not exist under ${root} and no step creates a file in it — commands already run in ${root}`);
+    }
+    const prefixed = cmd.split(/[\s'"=]+/).find((t) => t.startsWith(self) && !existsSync(resolve(root, t)));
+    if (prefixed && !/(?:^|&&|;|\|\|)\s*cd\s/.test(cmd)) {
+      errors.push(`${label} ${JSON.stringify(cmd)} names ${prefixed}, but commands already run inside ${root} — drop the ${self} prefix`);
+    }
+  };
+  for (const cmd of confirm) {
+    const refusal = verifyCommandRefusal(cmd);
+    if (refusal) { errors.push(`confirm ${JSON.stringify(cmd)} cannot be run — ${refusal}`); continue; }
+    where('confirm', cmd);
+  }
+  for (const st of steps) if ((st.verifyCmd ?? '').trim()) where(`step ${st.id}: verifyCmd`, st.verifyCmd);
+  return errors;
+}
+
 /** The plan as markdown: numbered, each step carrying what it touches, what to do, and its proof. */
-export function renderPlan(steps: PlanStep[], gaps: string[], unresolved: string[], mode: PlanMode = 'build'): string {
+export function renderPlan(steps: PlanStep[], gaps: string[], unresolved: string[], mode: PlanMode = 'build', confirm: string[] = []): string {
   const investigating = mode === 'investigate';
   const lines: string[] = [investigating ? '## Steps — this plan READS, it does not write' : '## Steps', ''];
   for (const s of steps) {
@@ -414,6 +460,11 @@ export function renderPlan(steps: PlanStep[], gaps: string[], unresolved: string
     // WRITTEN INTO THE DOCUMENT, not only held in the object, because the phase file on disk is what
     // a re-run after a crash reads back — and the check is the half worth not losing.
     if ((s.verifyCmd ?? '').trim()) lines.push(`   - check: \`${(s.verifyCmd ?? '').trim()}\` (run by ayin at the end of this phase; exit 0 means done)`);
+    lines.push('');
+  }
+  if (confirm.length) {
+    lines.push('## Confirm — ayin runs these when you call finish(); every one must exit 0', '');
+    for (const c of confirm) lines.push(`- \`${c}\``);
     lines.push('');
   }
   if (gaps.length) {
@@ -492,12 +543,12 @@ function salvageSteps(raw: string): unknown[] {
  * Exported for `check:plan`, like `validateSteps` and `inferDependencies`: the salvage below is the
  * part with real logic in it, and a parser nobody can test is a parser nobody knows the shape of.
  */
-export function parsePlan(raw: string): { steps: PlanStep[]; gaps: string[] } | null {
+export function parsePlan(raw: string): { steps: PlanStep[]; gaps: string[]; confirm: string[] } | null {
   const start = raw.indexOf('{');
   const end = raw.lastIndexOf('}');
-  let obj: { steps?: unknown; gaps?: unknown } = {};
+  let obj: { steps?: unknown; gaps?: unknown; confirm?: unknown } = {};
   if (start >= 0 && end > start) {
-    try { obj = JSON.parse(raw.slice(start, end + 1)) as { steps?: unknown; gaps?: unknown }; } catch { /* salvage below */ }
+    try { obj = JSON.parse(raw.slice(start, end + 1)) as { steps?: unknown; gaps?: unknown; confirm?: unknown }; } catch { /* salvage below */ }
   }
   if (!Array.isArray(obj.steps)) {
     const salvaged = salvageSteps(raw);
@@ -524,12 +575,15 @@ export function parsePlan(raw: string): { steps: PlanStep[]; gaps: string[] } | 
     };
   });
   const gaps = Array.isArray(obj.gaps) ? obj.gaps.map((g) => String(g).trim()).filter(Boolean) : [];
-  return { steps, gaps };
+  const confirm = Array.isArray(obj.confirm)
+    ? obj.confirm.map((c) => String(c).replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean)
+    : [];
+  return { steps, gaps, confirm };
 }
 
 /** The step list as the JSON the repair pass is asked to correct. */
-function stepsAsJson(steps: PlanStep[]): string {
-  return JSON.stringify({ steps }, null, 1);
+function stepsAsJson(steps: PlanStep[], confirm: string[]): string {
+  return JSON.stringify({ steps, confirm }, null, 1);
 }
 
 /**
@@ -543,6 +597,7 @@ const PlanState = Annotation.Root({
   requiredPatterns: Annotation<string[]>,
   steps: Annotation<PlanStep[]>,
   gaps: Annotation<string[]>,
+  confirm: Annotation<string[]>,
   errors: Annotation<string[]>,
   attempts: Annotation<number>,
   markdown: Annotation<string>,
@@ -574,6 +629,7 @@ export function actionablePlanGraph(input: ActionablePlanInput) {
       requiredPatterns: scoped,
       steps: [],
       gaps: [],
+      confirm: [],
       errors: [],
       attempts: 0,
       markdown: '',
@@ -628,6 +684,7 @@ export function actionablePlanGraph(input: ActionablePlanInput) {
         DOMAIN_REFERENCE: input.grounding || '(no domain reference for this project type)',
         DELIVERABLES: s.deliverables,
         OBSERVABILITY: s.observability,
+        CWD: planRoot(ctx),
       }),
     }], { declareTools: false });
     const parsed = parsePlan(raw);
@@ -637,9 +694,9 @@ export function actionablePlanGraph(input: ActionablePlanInput) {
       // reply is gone the moment this returns — so the one question worth asking (did the model emit
       // bad JSON, or does `parsePlan` mishandle good JSON?) had no evidence either way.
       void import('../session-record.js').then((r) => r.recordRaw(s.attempts, `plan draft did not parse${input.phase ? ` · phase ${input.phase.id} ${input.phase.title}` : ''}`, raw));
-      return { steps: [], gaps: [], attempts: s.attempts + 1 };
+      return { steps: [], gaps: [], confirm: [], attempts: s.attempts + 1 };
     }
-    return { steps: parsed.steps, gaps: parsed.gaps, attempts: s.attempts + 1 };
+    return { steps: parsed.steps, gaps: parsed.gaps, confirm: parsed.confirm, attempts: s.attempts + 1 };
   };
 
   /** The only judge of a plan in this file, and it is a program. */
@@ -649,7 +706,7 @@ export function actionablePlanGraph(input: ActionablePlanInput) {
    */
   const validate = (s: typeof PlanState.State) => {
     const steps = inferDependencies(s.steps);
-    return { steps, errors: validateSteps(steps, s.requiredPatterns, mode) };
+    return { steps, errors: [...validateSteps(steps, s.requiredPatterns, mode), ...validateConfirm(s.confirm, steps, planRoot(ctx), mode)] };
   };
 
   const repair = async (s: typeof PlanState.State) => {
@@ -658,7 +715,7 @@ export function actionablePlanGraph(input: ActionablePlanInput) {
     const raw = await llmChat([{
       role: 'user',
       content: planPrompts.get('actionablePlanRepair', {
-        PLAN: stepsAsJson(s.steps),
+        PLAN: stepsAsJson(s.steps, s.confirm),
         ERRORS: s.errors.map((e) => `- ${e}`).join('\n'),
         DELIVERABLES: s.deliverables,
       }),
@@ -667,10 +724,10 @@ export function actionablePlanGraph(input: ActionablePlanInput) {
     // A repair that cannot be read leaves the previous steps standing: the validator's complaints are
     // then reported honestly with the plan rather than replaced by an empty one.
     if (!parsed) return { attempts: s.attempts + 1 };
-    return { steps: parsed.steps, gaps: parsed.gaps, attempts: s.attempts + 1 };
+    return { steps: parsed.steps, gaps: parsed.gaps, confirm: parsed.confirm, attempts: s.attempts + 1 };
   };
 
-  const render = (s: typeof PlanState.State) => ({ markdown: renderPlan(s.steps, s.gaps, s.errors, mode) });
+  const render = (s: typeof PlanState.State) => ({ markdown: renderPlan(s.steps, s.gaps, s.errors, mode, s.confirm) });
 
   /**
    * The bound. `planRepairPasses` model calls at most, then the plan ships with its faults named.
@@ -908,5 +965,5 @@ export async function buildActionablePlan(input: ActionablePlanInput): Promise<A
     unresolved: String(out.errors.length),
     ms: String(Date.now() - started),
   });
-  return { steps: out.steps, gaps: out.gaps, markdown: out.markdown, attempts: out.attempts, unresolved: out.errors };
+  return { steps: out.steps, gaps: out.gaps, confirm: out.confirm, markdown: out.markdown, attempts: out.attempts, unresolved: out.errors };
 }

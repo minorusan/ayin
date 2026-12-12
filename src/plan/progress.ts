@@ -25,18 +25,22 @@
  * file that cannot be rewritten: each is reported and the work continues. The gate this belongs to is
  * QA, and a planner that can fail a turn is a planner nobody leaves switched on.
  *
- * ONE THING HERE HOLDS IT: `undispatchedPhases`, read by finish.ts. Measured on a build-from-spec
+ * ONE THING HERE HOLDS IT: `unconfirmedPhases`, read by finish.ts. Measured on a build-from-spec
  * task: six phases planned, phase 1 handed to a subagent, then finish() at round 14 with a handoff
- * describing phases 2–5 as built and tested — none had been started. A hold is not a failure: it is
- * one more round, and finish.ts honours the next finish() unless a phase was dispatched in between.
+ * describing phases 2–5 as built and tested — none had been started. A phase now counts as done only
+ * when the subagent's confirm commands passed, as recorded by ayin (see `confirm.ts`). A hold is not
+ * a failure: it is one more round, and finish.ts honours the next finish() unless a phase was
+ * confirmed in between.
  */
 
 import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { log } from '../log.js';
 import { getConfig } from '../prompts.js';
 import { prompts as promptsService, packagePath } from '../prompts-service.js';
 import { buildActionablePlan, type ActionablePlanInput, type PlanPhase, type PlanStep } from './plan.js';
 import { renderVerification, verifySteps, type PhaseVerification } from './verify.js';
+import { readConfirmResult, readConfirmSpec, renderFailure, writeConfirmSpec, type ConfirmResult } from './confirm.js';
 
 const progressPrompts = promptsService.register('plan', packagePath('prompts', 'plan')).bundle;
 
@@ -46,8 +50,10 @@ export interface PhaseRuntime {
   steps: PlanStep[];
   /** Absolute path of the phase's own plan file — the key the `subagent` tool is called with. */
   file: string;
-  state: 'pending' | 'worked' | 'verified' | 'failed';
+  state: 'pending' | 'worked' | 'verified' | 'failed' | 'stuck';
   verification: PhaseVerification | null;
+  /** What the subagent's confirm commands answered, read from the result file ayin wrote. */
+  confirm: ConfirmResult | null;
   /** True once a replan rewrote this phase's file after an earlier phase failed its checks. */
   replanned: boolean;
 }
@@ -87,8 +93,10 @@ export function planProgressActive(): boolean {
 /** The phase whose plan file is `file`, or null — the arbiter may pass a path that is not one. */
 function phaseByFile(file: string): PhaseRuntime | null {
   if (!state) return null;
-  const want = file.trim();
-  return state.phases.find((p) => p.file === want) ?? null;
+  // RESOLVED BOTH SIDES. The child is handed the path `subagents.ts` resolved (and may have recovered
+  // from a mistyped one); an exact string match against that lost the phase and its confirmation.
+  const want = resolve(file.trim());
+  return state.phases.find((p) => resolve(p.file) === want) ?? null;
 }
 
 /**
@@ -99,11 +107,33 @@ function phaseByFile(file: string): PhaseRuntime | null {
  * Returns '' when this call had nothing to do with a tracked phase, which is the ordinary case for a
  * subagent spawned outside plan mode.
  */
-export async function notePhaseWorked(planFile: string | undefined, signal?: AbortSignal): Promise<string> {
+export async function notePhaseWorked(planFile: string | undefined, dispatchedAt: number, signal?: AbortSignal): Promise<string> {
   if (!state || !planFile) return '';
   const rt = phaseByFile(planFile);
   if (!rt) return '';
   rt.state = 'worked';
+
+  /**
+   * THE SUBAGENT'S CONFIRMATION FIRST. A result older than this dispatch belongs to an earlier attempt
+   * at the phase, and counting it would confirm work this subagent did not do.
+   */
+  if (readConfirmSpec(rt.file)) {
+    const result = readConfirmResult(rt.file);
+    rt.confirm = result && Date.parse(result.at) >= dispatchedAt ? result : null;
+    if (rt.confirm?.state !== 'passed') {
+      rt.state = rt.confirm?.state === 'stuck' ? 'stuck' : 'failed';
+      log('INFO', 'plan_phase_unconfirmed', { phase: String(rt.phase.id), state: rt.confirm?.state ?? 'never run' });
+      const why = !rt.confirm
+        ? 'the subagent ended without its confirm commands being run'
+        : rt.confirm.state === 'stuck'
+          ? `the subagent reported it is stuck: ${rt.confirm.reason}\n${renderFailure(rt.confirm)}`
+          : `a confirm command failed:\n${renderFailure(rt.confirm)}`;
+      return [
+        `Phase ${rt.phase.id} is NOT done — ${why}`.trim(),
+        await replanRemaining(rt),
+      ].filter(Boolean).join('\n\n');
+    }
+  }
 
   const verification = await verifySteps(rt.steps, state.cwd, signal);
   rt.verification = verification;
@@ -172,6 +202,8 @@ async function replanRemaining(failed: PhaseRuntime): Promise<string> {
     if (!drafted) continue;
     rt.steps = drafted.steps;
     rt.replanned = true;
+    // A pass against the old spec proves nothing about the new one.
+    rt.confirm = null;
     try {
       writeFileSync(rt.file, [
         `<!-- Phase ${rt.phase.id}: ${rt.phase.title} -->`,
@@ -185,6 +217,7 @@ async function replanRemaining(failed: PhaseRuntime): Promise<string> {
         drafted.markdown.trim(),
         '',
       ].join('\n'));
+      writeConfirmSpec(rt.file, { cwd: state.cwd, commands: drafted.confirm });
       rewritten.push(rt.phase.id);
     } catch (err) {
       log('WARN', 'plan_replan_write_failed', { file: rt.file, error: err instanceof Error ? err.message : String(err) });
@@ -197,10 +230,14 @@ async function replanRemaining(failed: PhaseRuntime): Promise<string> {
     + 'the subagent you hand them to reads the file, so pass the same path and it gets the new version.';
 }
 
-/** Phases with steps that nothing has worked yet — never handed to `subagent`. */
-export function undispatchedPhases(): PhaseRuntime[] {
+/**
+ * Phases that may not be called done: never dispatched, or dispatched without a passing confirmation.
+ * A phase with no confirm spec (an investigation, a plan drafted before `confirm`) is done once worked.
+ */
+export function unconfirmedPhases(): PhaseRuntime[] {
   if (!state) return [];
-  return state.phases.filter((p) => p.state === 'pending' && p.steps.length > 0);
+  return state.phases.filter((p) => p.steps.length > 0 && (
+    p.state === 'pending' || (readConfirmSpec(p.file) !== null && p.confirm?.state !== 'passed')));
 }
 
 /** Anything still unverified, checked once before the turn ends. Returns '' when there is nothing to say. */
@@ -235,7 +272,7 @@ export async function finishPlanProgress(signal?: AbortSignal): Promise<string> 
 export function planProgressBlock(): string {
   if (!state || state.phases.length === 0) return '';
   if (state.phases.every((p) => p.state === 'pending')) return '';
-  const glyph = { pending: '·', worked: '▸', verified: '✓', failed: '✗' } as const;
+  const glyph = { pending: '·', worked: '▸', verified: '✓', failed: '✗', stuck: '⊘' } as const;
   const rows = state.phases.map((p) => {
     const v = p.verification;
     const checks = v && v.results.length
@@ -243,12 +280,12 @@ export function planProgressBlock(): string {
       : '';
     return `${glyph[p.state]} phase ${p.phase.id} ${p.phase.title} — ${p.state}${checks}${p.replanned ? ' (re-planned)' : ''}`;
   });
-  const next = state.phases.find((p) => p.state === 'pending' || p.state === 'failed');
+  const next = state.phases.find((p) => p.state === 'pending' || p.state === 'failed' || p.state === 'stuck');
   return progressPrompts.get('progressContext', {
     ROWS: rows.join('\n'),
     NEXT: next
-      ? next.state === 'failed'
-        ? `Phase ${next.phase.id} FAILED its checks and is not done. Fix it before anything else.`
+      ? next.state === 'failed' || next.state === 'stuck'
+        ? `Phase ${next.phase.id} ${next.state === 'stuck' ? 'is STUCK' : 'FAILED its checks'} and is not done. Fix it before anything else.`
         : `Next: phase ${next.phase.id} — ${next.phase.title}. Its plan is ${next.file}.`
       : 'Every phase has been worked and checked.',
   });

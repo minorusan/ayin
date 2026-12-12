@@ -55,6 +55,13 @@ export const tool: Tool = {
         + 'function, and the mechanism. Use this when you know what is wrong but are not changing it.',
       required: false,
     },
+    {
+      name: 'stuck',
+      type: 'string',
+      description: 'Only when working a plan phase whose confirm commands you cannot make pass: what blocks '
+        + 'you. Ends your task as stuck instead of done.',
+      required: false,
+    },
   ],
   async execute(params) {
     const trace = toolCallTrace();
@@ -71,6 +78,8 @@ export const tool: Tool = {
     }
     const cause = String(params.cause ?? '').trim();
     if (cause) trace.set('cause', cause.slice(0, 200));
-    return cause ? `${summary}\n\nCause: ${cause}` : summary;
+    const stuck = String(params.stuck ?? '').trim();
+    if (stuck) trace.set('stuck', stuck.slice(0, 200));
+    return [summary, cause && `Cause: ${cause}`, stuck && `STUCK: ${stuck}`].filter(Boolean).join('\n\n');
   },
 };

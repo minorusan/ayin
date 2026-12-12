@@ -57,6 +57,8 @@ export const tool: Tool = {
     // the card shows what the child is doing while it does it rather than 5m30s of nothing.
     ctx?.onStatus('delegating…');
     const phase = toolTrace('subagentProcess', { attrs: { hasPlan: Boolean(params.plan) } });
+    // Before the child starts: a confirm result older than this belongs to an earlier attempt.
+    const dispatchedAt = Date.now();
     let result: Awaited<ReturnType<typeof runSubagent>>;
     try {
       result = await runSubagent(task, {
@@ -103,7 +105,7 @@ export const tool: Tool = {
      * deciding what to do next. Empty for any subagent that was not handed a tracked phase, which is
      * every subagent spawned outside plan mode.
      */
-    const checked = await notePhaseWorked(params.plan ? String(params.plan) : undefined, ctx?.signal);
+    const checked = await notePhaseWorked(result.plan, dispatchedAt, ctx?.signal);
     return `${head}\n\n${result.report || '(it said nothing)'}${warn}${checked ? `\n\n${checked}` : ''}`;
   },
 };

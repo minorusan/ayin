@@ -1,0 +1,3 @@
+Not finished: ayin ran this phase's confirm commands and one failed.
+{{FAILURE}}
+Fix it, then call finish() again — ayin runs them again. If you cannot make it pass, call finish() with `stuck` set to what blocks you; that ends your task.

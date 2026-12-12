@@ -32,7 +32,9 @@ HOW WORK IN THIS PROJECT TYPE IS OBSERVED:
 
 Answer with one JSON object and nothing else:
 
-{"steps":[{"id":1,"title":"","files":["src/x.ts"],"action":"","verify":"","verifyCmd":"","dependsOn":[]}],"gaps":[""]}
+{"steps":[{"id":1,"title":"","files":["src/x.ts"],"action":"","verify":"","verifyCmd":"","dependsOn":[]}],"confirm":[""],"gaps":[""]}
+
+Every command runs in {{CWD}}; paths are relative to it.
 
 id          1-based, ascending, no gaps.
 title       one imperative line.
@@ -46,6 +48,9 @@ verifyCmd   the same proof as ONE shell command that exits 0 when this step is d
             no git that writes, no redirect into a file. "" when the proof is reading something rather
             than running something.
 dependsOn   ids of steps that must land first. Lower ids only.
+confirm     REQUIRED. The build and test commands that prove THIS plan landed — analyzer, tests, build —
+            each one line, exit 0 when done. ayin runs them when the agent calls finish() and refuses the
+            finish until all pass. Only what this plan's own work makes pass.
 gaps        what is unknown or undecided, and which command or file settles it.
 
 NEVER state an API fact that is not in the research above, and never fill a gap from memory — an

@@ -57,6 +57,8 @@ const DEFAULT_CONFIG: Record<string, number> = {
   planPhaseExploreCalls: 3,
   // How long one step's `verifyCmd` may run before it is reported unverified rather than failed.
   planVerifyTimeoutMs: 120_000,
+  // How long one phase `confirm` command (a build, a test run) may take, run by ayin at a subagent's finish().
+  planConfirmTimeoutMs: 900_000,
   // How many times a failed phase may re-draft the phases after it (plan/progress.ts). Same bound,
   // and the same reason, as planRepairPasses: a replan that can loop is worse than the drift it fixes.
   planReplans: 1,

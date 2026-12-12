@@ -34,7 +34,7 @@
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { log } from './log.js';
 import { postmortemEnabled } from './postmortem.js';
@@ -174,6 +174,8 @@ export interface SubagentResult {
   /** Tool calls it made, counted from its own output. */
   toolCalls: number;
   ms: number;
+  /** The plan file the child was actually given — absolute, after any recovery of a mistyped path. */
+  plan?: string;
 }
 
 /** `dist/index.js` — this module's own sibling, so a subagent runs the build that spawned it. */
@@ -503,6 +505,8 @@ async function spawnSubagent(task: string, opts: SubagentOpts = {}): Promise<Sub
          * re-planning would spend the whole gate again to rediscover the phase it was given.
          */
         ...(opts.plan ? { AYIN_PLAN: '0' } : {}),
+        // The phase this child works: its finish() runs that phase's confirm commands (plan/confirm.ts).
+        ...(planFile ? { AYIN_PHASE_FILE: resolvePath(planFile) } : {}),
         // What this child runs on, when the operator has said it differs from the parent. Applied last
         // so it wins over anything inherited — that is the whole point of having said it.
         ...subagentModelEnv(),
@@ -525,7 +529,7 @@ async function spawnSubagent(task: string, opts: SubagentOpts = {}): Promise<Sub
       const { report, toolCalls } = extractReport(out);
       const ms = Date.now() - started;
       log('INFO', 'subagent_done', { ok: String(ok), toolCalls: String(toolCalls), ms: String(ms) });
-      resolve({ ok, report: note ? `${note}\n${report}`.trim() : report, toolCalls, ms });
+      resolve({ ok, report: note ? `${note}\n${report}`.trim() : report, toolCalls, ms, plan: planFile ? resolvePath(planFile) : undefined });
     };
 
     /**

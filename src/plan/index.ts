@@ -105,6 +105,7 @@ import {
   type PendingPhase, type PendingPlan,
 } from './approval.js';
 import { beginPlanProgress, endPlanProgress, type PhaseRuntime } from './progress.js';
+import { writeConfirmSpec } from './confirm.js';
 import type { PlanExecutor } from '../executors/types.js';
 import { rulesMessages } from '../rules.js';
 
@@ -527,7 +528,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
         cwd: projectRoot,
         phases: pending.phases.map((p): PhaseRuntime => ({
           phase: p.phase, steps: p.steps, file: p.file,
-          state: 'pending', verification: null, replanned: false,
+          state: 'pending', verification: null, confirm: null, replanned: false,
         })),
         // RESTORED PLANS REPLAN WITH LESS. `findings` and the API research are the expensive half of
         // the gate and are not carried across the approval boundary; grounding and the survey are
@@ -961,6 +962,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
           p.plan.markdown.trim(),
           '',
         ].join('\n'));
+        writeConfirmSpec(file, { cwd: projectRoot, commands: p.plan.confirm });
         phaseFiles.push(file);
       }
       planBody = renderPhaseIndex(phased.phases, phaseFiles, phased.unresolved);
@@ -999,6 +1001,8 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
       ));
     }
     writeFileSync(path, `${header}${planBody.trim()}\n`);
+    // A FLAT PLAN IS ONE PHASE whose file is the index itself — it confirms the same way.
+    if (actionable) writeConfirmSpec(path, { cwd: projectRoot, commands: actionable.confirm });
 
     // A run killed mid-plan should say WHICH plan it was working, not only that there was one.
     notePostmortemContext({ plan: path });
@@ -1104,7 +1108,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
     const made = mode === 'build' ? applyPlanScaffold(ctx, executor) : [];
     if (made.length) card(PLAN_CARD.scaffold, PLAN_GLYPH.scaffold, `${made.length} path(s) scaffolded`, columns(made.map((f) => shortPath(f, projectRoot))));
     if (runtime.length) {
-      beginPlanProgress({ planPath: path, cwd: projectRoot, phases: runtime.map((p): PhaseRuntime => ({ ...p, state: 'pending', verification: null, replanned: false })), input: planInput });
+      beginPlanProgress({ planPath: path, cwd: projectRoot, phases: runtime.map((p): PhaseRuntime => ({ ...p, state: 'pending', verification: null, confirm: null, replanned: false })), input: planInput });
     }
     return { kind: 'plan', path, body: contextBody.trim(), features: t.features, phaseCount: phased?.phases.length ?? 0, mode };
   } catch (err) {

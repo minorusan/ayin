@@ -33,9 +33,10 @@ const DIST = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 /** This repo's own tsc, so the gate compiles a scaffolded project without needing one installed in it. */
 const TSC = join(REPO, 'node_modules', 'typescript', 'bin', 'tsc');
-const { inferDependencies, validateSteps, renderPlan, validatePhases, parsePlan, renderPhaseIndex } = await import(`file://${join(DIST, 'plan', 'plan.js')}`);
+const { inferDependencies, validateSteps, validateConfirm, renderPlan, validatePhases, parsePlan, renderPhaseIndex } = await import(`file://${join(DIST, 'plan', 'plan.js')}`);
 const { detectProject } = await import(`file://${join(DIST, 'executors', 'detect.js')}`);
 const { verifyCommandRefusal } = await import(`file://${join(DIST, 'plan', 'verify.js')}`);
+const confirmMod = await import(`file://${join(DIST, 'plan', 'confirm.js')}`);
 const { readAnswer } = await import(`file://${join(DIST, 'plan', 'approval.js')}`);
 const { planExecutorFor } = await import(`file://${join(DIST, 'executors', 'registry.js')}`);
 const { basePlanExecutor } = await import(`file://${join(DIST, 'executors', 'plan', 'base', 'index.js')}`);
@@ -704,6 +705,49 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
   ok(renderPlan(reads, [], [], 'investigate').includes('READS, it does not write'), 'the document says out loud that it writes nothing');
   ok(renderPlan(reads, [], [], 'investigate').includes('- read:'), '  → and its fields are read / look for / settles it when');
   ok(renderPlan(reads, [], [], 'build').includes('- files:'), '  → while a build plan reads exactly as it always did');
+}
+
+// ── confirm: the phase's required build/test commands (plan/confirm.ts) ───────────────────────────────
+{
+  console.log('\nconfirm — a phase is done when ayin ran its confirm commands and every one passed');
+  const root = mkdtempSync(join(tmpdir(), 'ayin-confirm-'));
+  mkdirSync(join(root, 'lib'));
+  const steps = [step({ id: 1, files: ['lib/a.dart', 'tool/gen/x.dart'] })];
+
+  ok(/confirm is empty/.test(validateConfirm([], steps, root).join(' ')), 'a build plan with no confirm commands is refused');
+  ok(validateConfirm([], steps, root, 'investigate').length === 0, '  → an investigation owes none');
+  // The measured bug: commands written as if run from the parent of the project they already run in.
+  ok(/changes into app/.test(validateConfirm(['cd app && flutter test'], steps, root).join(' ')),
+    '`cd app && …` inside the project, where app/ does not exist and no step creates it, is refused');
+  ok(validateConfirm(['cd lib && ls', 'flutter analyze'], steps, root).length === 0, '  → a cd into a directory that exists passes');
+  ok(validateConfirm(['cd tool/gen && dart run x.dart'], steps, root).length === 0, '  → and into one a step creates a file in');
+  {
+    const app = join(root, 'app'); mkdirSync(join(app, 'lib'), { recursive: true });
+    const measured = [step({ id: 1, files: ['lib/game/board.dart'], verifyCmd: 'test -f app/lib/game/board.dart' })];
+    ok(/drop the app\/ prefix/.test(validateConfirm(['flutter test'], measured, app).join(' ')),
+      'the measured verifyCmd — `test -f app/lib/…` run inside app/ — is refused too');
+    ok(validateConfirm(['flutter test'], [step({ id: 1, files: ['lib/a.dart'], verifyCmd: 'test -f lib/a.dart' })], app).length === 0,
+      '  → while the same check without the prefix passes');
+  }
+  ok(/cannot be run/.test(validateConfirm(['rm -rf build && flutter build apk'], steps, root).join(' ')), 'a confirm that deletes is refused');
+  ok(JSON.stringify(parsePlan('{"steps":[{"id":1,"title":"t","files":["a"],"action":"a","verify":"v"}],"confirm":["flutter analyze","flutter\\ntest"]}').confirm) === '["flutter analyze","flutter test"]',
+    'parsePlan reads confirm, one line per command');
+  ok(renderPlan(steps, [], [], 'build', ['flutter test']).includes('`flutter test`'), 'the phase file shows the confirm commands');
+
+  const phase = join(root, 'plan-1-x.md');
+  writeFileSync(phase, '# phase');
+  ok(confirmMod.readConfirmSpec(phase) === null, 'no spec beside the phase file → no confirmation demanded');
+  confirmMod.writeConfirmSpec(phase, { cwd: root, commands: ['test -d lib', 'exit 3', 'echo never'] });
+  const failed = await confirmMod.runConfirm(phase, confirmMod.readConfirmSpec(phase));
+  ok(failed.state === 'failed' && failed.runs.length === 2 && failed.runs[1].code === 3,
+    'commands run in order in the spec cwd, and stop at the first failure', JSON.stringify(failed.runs));
+  ok(confirmMod.readConfirmResult(phase)?.state === 'failed', '  → the result is on disk for the parent to read');
+  const stuck = confirmMod.recordStuck(phase, 'the SDK is missing');
+  ok(stuck.state === 'stuck' && stuck.reason === 'the SDK is missing' && stuck.runs.length === 2,
+    'stuck is recorded with its reason and the last runs');
+  confirmMod.writeConfirmSpec(phase, { cwd: root, commands: ['test -d lib'] });
+  ok((await confirmMod.runConfirm(phase, confirmMod.readConfirmSpec(phase))).state === 'passed', 'all exit 0 → passed');
+  rmSync(root, { recursive: true, force: true });
 }
 
 console.log(fails ? `\nplan check: ${fails} FAILED` : '\nplan check: all passed');
