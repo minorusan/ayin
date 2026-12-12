@@ -1,3 +1,3 @@
 Not done: these plan phases are not confirmed. A phase is done only when ayin ran its confirm commands and every one passed — not when it is described.
 {{PHASES}}
-Dispatch or re-dispatch the next one with subagent now. If one cannot or must not be done, call finish() again naming which and why; that answer is accepted.
+Dispatch or re-dispatch the next one with subagent now. finish() is held until every phase is confirmed. If the plan cannot be completed, call finish() with `stuck` naming the phase and what blocks it; the task then ends as stuck, not done.

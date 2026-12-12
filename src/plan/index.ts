@@ -980,7 +980,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
           p.plan.markdown.trim(),
           '',
         ].join('\n'));
-        writeConfirmSpec(file, { cwd: projectRoot, commands: p.plan.confirm });
+        writeConfirmSpec(file, { cwd: projectRoot, commands: p.plan.confirm, request: userInput });
         phaseFiles.push(file);
       }
       planBody = renderPhaseIndex(phased.phases, phaseFiles, phased.unresolved);
@@ -1020,7 +1020,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
     }
     writeFileSync(path, `${header}${planBody.trim()}\n`);
     // A FLAT PLAN IS ONE PHASE whose file is the index itself — it confirms the same way.
-    if (actionable) writeConfirmSpec(path, { cwd: projectRoot, commands: actionable.confirm });
+    if (actionable) writeConfirmSpec(path, { cwd: projectRoot, commands: actionable.confirm, request: userInput });
 
     // A run killed mid-plan should say WHICH plan it was working, not only that there was one.
     notePostmortemContext({ plan: path });

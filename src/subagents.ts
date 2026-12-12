@@ -386,6 +386,8 @@ export interface SubagentOpts {
   signal?: AbortSignal;
   /** Called with the child's own narration as it arrives. See `RunContext.onStatus`. */
   onStatus?: (note: string) => void;
+  /** AYIN_READONLY=1 for the child — a reviewer, which reads and must not change anything. */
+  readonly?: boolean;
 }
 
 async function spawnSubagent(task: string, opts: SubagentOpts = {}): Promise<SubagentResult> {
@@ -506,7 +508,9 @@ async function spawnSubagent(task: string, opts: SubagentOpts = {}): Promise<Sub
          */
         ...(opts.plan ? { AYIN_PLAN: '0' } : {}),
         // The phase this child works: its finish() runs that phase's confirm commands (plan/confirm.ts).
-        ...(planFile ? { AYIN_PHASE_FILE: resolvePath(planFile) } : {}),
+        // Always set, so a child of a phase worker (its reviewer) does not inherit the worker's phase.
+        AYIN_PHASE_FILE: planFile ? resolvePath(planFile) : '',
+        ...(opts.readonly ? { AYIN_READONLY: '1' } : {}),
         // What this child runs on, when the operator has said it differs from the parent. Applied last
         // so it wins over anything inherited — that is the whole point of having said it.
         ...subagentModelEnv(),

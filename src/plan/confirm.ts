@@ -26,6 +26,8 @@ export interface ConfirmSpec {
   /** Where the commands run — the project root the plan was written against. */
   cwd: string;
   commands: string[];
+  /** The operator's request, for the phase's code review (`review.ts`). */
+  request?: string;
 }
 
 export interface ConfirmRun {
@@ -37,12 +39,15 @@ export interface ConfirmRun {
 }
 
 export interface ConfirmResult {
-  state: 'passed' | 'failed' | 'stuck';
+  /** `rejected`: the commands passed and the code review did not — see `review.ts`. */
+  state: 'passed' | 'failed' | 'stuck' | 'rejected';
   /** ISO time the result was written. The parent compares it to the dispatch. */
   at: string;
   runs: ConfirmRun[];
   /** The subagent's own words when it gave up. */
   reason?: string;
+  /** The code review's last word, and how many reviews this phase has had. */
+  review?: { verdict: 'approve' | 'reject'; findings: string; reviews: number };
 }
 
 export const specPath = (phaseFile: string): string => phaseFile.replace(/\.md$/, '') + '.confirm.json';
@@ -73,7 +78,7 @@ export function readConfirmResult(phaseFile: string): ConfirmResult | null {
   return JSON.parse(readFileSync(p, 'utf8')) as ConfirmResult;
 }
 
-function writeResult(phaseFile: string, r: ConfirmResult): void {
+export function writeResult(phaseFile: string, r: ConfirmResult): void {
   writeAtomic(resultPath(phaseFile), JSON.stringify(r, null, 1));
   log('INFO', 'phase_confirm', { phase: phaseFile, state: r.state, runs: String(r.runs.length) });
 }
@@ -112,8 +117,9 @@ export function recordStuck(phaseFile: string, reason: string): ConfirmResult {
   return result;
 }
 
-/** The failing run, rendered for whoever has to act on it. */
+/** The failing run — or the review's findings — rendered for whoever has to act on it. */
 export function renderFailure(r: ConfirmResult): string {
+  if (r.state === 'rejected' && r.review) return `code review rejected it:\n${r.review.findings}`;
   const bad = r.runs.find((x) => x.code !== 0);
   if (!bad) return r.runs.length ? '' : '(no confirm command was run)';
   return `\`${bad.cmd}\` exited ${bad.code ?? 'without a code'}\n${bad.output}`.trim();

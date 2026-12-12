@@ -2227,9 +2227,32 @@ phases 2–5 had never been dispatched. Separately, all 19 of phase 1's `verifyC
 - **The parent counts a phase done only when that result says `passed`** and is newer than the dispatch.
   `notePhaseWorked` reports a stuck or failed phase and triggers the replan below; step checks run only
   after a pass. `finish.ts` holds the parent's `finish()` while `unconfirmedPhases()` is non-empty
-  (`planHold.txt`, naming each phase's state), re-armed only when the count shrank — two `finish()` calls
-  with no phase confirmed between them end the turn, with the reason given. A phase with no spec (an
+  (`planHold.txt`, naming each phase's state) EVERY time — measured: a hold that gave way on the second
+  `finish()` let a replanned parent end with all six phases undispatched. The ways out are a confirmed
+  plan, the round budget, or the parent's own `finish(stuck=…)`, which ends the turn as stuck (`plan_stuck`). A phase with no spec (an
   investigation, an older plan) is done once worked.
+
+#### A provider outage costs a wait, not the turn (`llm/transient.ts`)
+
+Measured: a phase subagent 37 rounds in got `openrouter 502`; the SDK's two retries landed in the same
+outage and the round loop ended the turn on the error, losing the phase. The OpenAI-compatible provider
+now throws `LlmCallError` marked `transient` for 408, 429, 5xx and a connection that never answered (not
+a user abort), and `turn.ts` wraps the round's model call in `withTransientRetry`: the SAME round asks
+again after 30 s, 1, 2 and 4 min, narrating each wait, then fails loud. 401, 402 and a bad request
+still fail at once.
+
+#### Then a code review, for logic the commands cannot see (`plan/review.ts`)
+
+The confirm commands run the agent's own tests, which share its misreadings of the request. Measured: a
+run whose phases built and tested clean still had `Board.spawn` on a full board returning where the
+request said it throws. So after the commands pass, the worker's `finish()` starts a **read-only review
+subagent** (`AYIN_READONLY=1`; `AYIN_PHASE_FILE` cleared so it is not taken for a worker) with the
+request (carried in the confirm spec), the phase plan and the files changed since the worker started
+(by mtime — a project need not be a repository). It reports logic defects only, as file:line against
+the request, and ends `VERDICT: APPROVE|REJECT`; no verdict is a rejection. A rejection holds the finish
+with the findings (`reviewRejected.txt`); after `planReviewMax` (3) the phase ends **`rejected`** — not
+done, findings in the result — and the parent decides. A read-only agent skips the action hold and the
+no-edit account: both demand a change it may not make.
 
 #### A failed phase re-plans the phases after it
 

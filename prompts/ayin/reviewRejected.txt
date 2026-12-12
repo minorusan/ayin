@@ -1,0 +1,3 @@
+Not finished: the confirm commands passed, but the code review REJECTED this phase:
+{{FINDINGS}}
+Fix each finding that is a real defect, then call finish() again — ayin re-runs the commands and a fresh review ({{LEFT}} review(s) left before the phase ends rejected). If a finding is wrong, say why in your summary; the next reviewer reads it.

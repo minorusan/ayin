@@ -761,7 +761,36 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
     ok(resolveTargetDir(app, 'game') === 'game', '  → while a different name is still a new folder to create');
     rmSync(app, { recursive: true, force: true });
   }
+  {
+    const { parseReview, changedSince } = await import(`file://${join(DIST, 'plan', 'review.js')}`);
+    ok(parseReview('lib/a.dart:3 — spawn must throw\nVERDICT: REJECT').verdict === 'reject', 'review: REJECT is a rejection, with its findings');
+    ok(parseReview('format: VERDICT: REJECT ...\nall good\nVERDICT: APPROVE').verdict === 'approve', '  → the LAST verdict wins, so quoting the format first is harmless');
+    ok(/no verdict/.test(parseReview('looks fine to me').findings) && parseReview('looks fine to me').verdict === 'reject', '  → no verdict is a rejection that says so');
+    const since = Date.now() - 1000;
+    mkdirSync(join(root, 'build'), { recursive: true }); writeFileSync(join(root, 'build', 'out.bin'), 'x');
+    writeFileSync(join(root, 'lib', 'new.dart'), 'x');
+    const ch = changedSince(root, since);
+    ok(ch.includes(join('lib', 'new.dart')) && !ch.some((p) => p.startsWith('build')), 'changedSince lists what the phase wrote and skips build output', JSON.stringify(ch));
+  }
   rmSync(root, { recursive: true, force: true });
+}
+
+// ── a provider outage costs a wait, not the turn (llm/transient.ts) ──────────────────────────────────
+{
+  const { LlmCallError, withTransientRetry } = await import(`file://${join(DIST, 'llm', 'transient.js')}`);
+  let calls = 0;
+  const hard = new LlmCallError('openrouter 401: rejected', 401, false);
+  let threw = null;
+  try { await withTransientRetry(async () => { calls++; throw hard; }); } catch (e) { threw = e; }
+  ok(threw === hard && calls === 1, 'a non-transient failure (401) is thrown at once, never retried');
+  const ac = new AbortController();
+  calls = 0;
+  const t0 = Date.now();
+  setTimeout(() => ac.abort(), 50);
+  threw = null;
+  try { await withTransientRetry(async () => { calls++; throw new LlmCallError('openrouter 502', 502, true); }, ac.signal); } catch (e) { threw = e; }
+  ok(calls === 1 && threw?.status === 502 && Date.now() - t0 < 5000, 'a transient failure (502) waits to retry, and an abort ends the wait with the error');
+  ok((await withTransientRetry(async () => 'ok')) === 'ok', '  → and a call that works is returned as is');
 }
 
 console.log(fails ? `\nplan check: ${fails} FAILED` : '\nplan check: all passed');

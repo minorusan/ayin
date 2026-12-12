@@ -58,8 +58,8 @@ export const tool: Tool = {
     {
       name: 'stuck',
       type: 'string',
-      description: 'Only when working a plan phase whose confirm commands you cannot make pass: what blocks '
-        + 'you. Ends your task as stuck instead of done.',
+      description: 'Only when a plan cannot be finished — a phase whose confirm commands you cannot make pass, '
+        + 'or plan phases you cannot get confirmed: what blocks you. Ends your task as stuck instead of done.',
       required: false,
     },
   ],

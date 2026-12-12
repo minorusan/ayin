@@ -14,7 +14,9 @@ import { reportPath, writeHandoff } from './endings.js';
 import { treeDiff, treeChangedFiles, ayinWrote } from './tree.js';
 import { getPrompt } from '../prompts.js';
 import { unconfirmedPhases } from '../plan/progress.js';
-import { readConfirmSpec, recordStuck, renderFailure, runConfirm } from '../plan/confirm.js';
+import { readConfirmSpec, recordStuck, renderFailure, runConfirm, writeResult } from '../plan/confirm.js';
+import { reviewPhase } from '../plan/review.js';
+import { getConfig } from '../prompts.js';
 import { Flow, RoundCtx, TurnState, PASS_ROUNDS_WHEN_UNBOUNDED, DIFF_REVIEW_MAX_CHARS } from './turn-state.js';
 import { pushToWindow } from './window.js';
 import { rulesReviewDue, askRulesReview } from './rules-review.js';
@@ -107,13 +109,17 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    * passed. Asked of plan state, not of git: that run's /app had no repository, so every tree-based
    * door above and below was blind.
    *
-   * Held while phases remain undispatched, re-armed only when the count SHRANK since the last hold —
-   * so a model that works through the plan is held at each premature exit, and one that dispatches
-   * nothing between two finish() calls is honoured on the second, with its reason.
+   * Held EVERY time phases remain unconfirmed. It used to be honoured on the second finish() with
+   * nothing dispatched between — measured: a replanned run held at round 74 with all six phases
+   * pending, finished at round 79 having dispatched none. The ways out are a confirmed plan, the round
+   * budget, or `finish(stuck=…)`: the parent names what it cannot do, and that ends the turn as stuck.
    */
   const open = unconfirmedPhases();
-  if (open.length > 0 && (st.planHoldOpen < 0 || open.length < st.planHoldOpen)) {
-    st.planHoldOpen = open.length;
+  const parentStuck = confirmSpec ? '' : String(params.stuck ?? '').trim();
+  if (parentStuck && open.length > 0) {
+    log('INFO', 'plan_stuck', { round: String(round), open: String(open.length), reason: parentStuck.slice(0, 200) });
+  }
+  if (open.length > 0 && !parentStuck) {
     log('INFO', 'plan_hold', { round: String(round), open: open.map((p) => `${p.phase.id}:${p.state}`).join(',') });
     const status = (p: (typeof open)[number]): string => p.state === 'pending'
       ? 'not started'
@@ -126,7 +132,10 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
     pushMessage('assistant', '[tool: finish(...) — held: plan phases not confirmed]');
     return 'continue';
   }
-  const action = requestedAction(st.currentGoal);
+  // A READ-ONLY AGENT (a phase reviewer, plan/review.ts) can change nothing, so the two doors that
+  // demand a change or an account of why none was made would hold it for what it may not do.
+  const readOnly = process.env.AYIN_READONLY === '1';
+  const action = readOnly ? '' : requestedAction(st.currentGoal);
   if (!stuck && !st.actionHoldAsked && action && !treeUnreadable && changed.length === 0) {
     st.actionHoldAsked = true;
     st.noEditReportAsked = true; // one question at this door, not two
@@ -134,7 +143,7 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
     pushToWindow('user', renderToolResult(getPrompt('actionHold', { ACTION: action })));
     return 'continue';
   }
-  if (!stuck && !st.noEditReportAsked && !treeUnreadable && changed.length === 0 && !/\S/.test(String(params.cause ?? ''))) {
+  if (!stuck && !readOnly && !st.noEditReportAsked && !treeUnreadable && changed.length === 0 && !/\S/.test(String(params.cause ?? ''))) {
     st.noEditReportAsked = true;
     log('INFO', 'no_edit_report_requested', { round: String(round) });
     pushToWindow('user', renderToolResult(getPrompt('noEditAccount')));
@@ -250,6 +259,30 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
       pushToWindow('user', renderToolResult(getPrompt('confirmFailed', { FAILURE: renderFailure(r) })));
       pushMessage('assistant', '[tool: finish(...) — held: a confirm command failed]');
       return 'continue';
+    }
+    /**
+     * THEN THE CODE REVIEW — mandatory, run by ayin, for logic the commands cannot see. See
+     * `plan/review.ts`. A rejection holds the finish with the findings; after `planReviewMax` of them
+     * the phase ends `rejected` — not done — and the parent decides, so a reviewer that will never say
+     * yes cannot hold a worker forever. Files changed since this process started are what is reviewed.
+     */
+    const startedAt = Date.now() - process.uptime() * 1000;
+    const review = await reviewPhase(phaseFile, confirmSpec, startedAt, st.turnAbort?.signal);
+    st.phaseReviews++;
+    const max = getConfig('planReviewMax', 3);
+    if (review.verdict === 'reject') {
+      writeResult(phaseFile, { ...r, state: 'rejected', review: { ...review, reviews: st.phaseReviews } });
+      if (st.phaseReviews < max) {
+        log('INFO', 'phase_review_hold', { round: String(round), review: String(st.phaseReviews), of: String(max) });
+        pushToWindow('user', renderToolResult(getPrompt('reviewRejected', {
+          FINDINGS: review.findings, LEFT: String(max - st.phaseReviews),
+        })));
+        pushMessage('assistant', '[tool: finish(...) — held: code review rejected the phase]');
+        return 'continue';
+      }
+      log('INFO', 'phase_review_final_reject', { round: String(round), reviews: String(st.phaseReviews) });
+    } else {
+      writeResult(phaseFile, { ...r, review: { ...review, reviews: st.phaseReviews } });
     }
   }
   // Written beside the run, because the container is thrown away and the transcript is not indexed.

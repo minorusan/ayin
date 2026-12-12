@@ -59,6 +59,8 @@ const DEFAULT_CONFIG: Record<string, number> = {
   planVerifyTimeoutMs: 120_000,
   // How long one phase `confirm` command (a build, a test run) may take, run by ayin at a subagent's finish().
   planConfirmTimeoutMs: 900_000,
+  // Code reviews of one phase (plan/review.ts) before a rejection ends it as `rejected` rather than holding again.
+  planReviewMax: 3,
   // How many times a failed phase may re-draft the phases after it (plan/progress.ts). Same bound,
   // and the same reason, as planRepairPasses: a replan that can loop is worse than the drift it fixes.
   planReplans: 1,

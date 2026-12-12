@@ -127,7 +127,9 @@ export async function notePhaseWorked(planFile: string | undefined, dispatchedAt
         ? 'the subagent ended without its confirm commands being run'
         : rt.confirm.state === 'stuck'
           ? `the subagent reported it is stuck: ${rt.confirm.reason}\n${renderFailure(rt.confirm)}`
-          : `a confirm command failed:\n${renderFailure(rt.confirm)}`;
+          : rt.confirm.state === 'rejected'
+            ? renderFailure(rt.confirm)
+            : `a confirm command failed:\n${renderFailure(rt.confirm)}`;
       return [
         `Phase ${rt.phase.id} is NOT done — ${why}`.trim(),
         await replanRemaining(rt),
@@ -217,7 +219,7 @@ async function replanRemaining(failed: PhaseRuntime): Promise<string> {
         drafted.markdown.trim(),
         '',
       ].join('\n'));
-      writeConfirmSpec(rt.file, { cwd: state.cwd, commands: drafted.confirm });
+      writeConfirmSpec(rt.file, { cwd: state.cwd, commands: drafted.confirm, request: state.input.request });
       rewritten.push(rt.phase.id);
     } catch (err) {
       log('WARN', 'plan_replan_write_failed', { file: rt.file, error: err instanceof Error ? err.message : String(err) });

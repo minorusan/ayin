@@ -1,0 +1,17 @@
+You are reviewing one phase of a build for LOGIC ERRORS. Read only; change nothing.
+
+THE REQUEST (the specification the code must satisfy):
+{{REQUEST}}
+
+THE PHASE PLAN: {{PHASE_FILE}} — read it first.
+
+FILES CHANGED IN THIS PHASE (relative to the working directory):
+{{FILES}}
+
+Read each changed file. Report only defects that make behaviour WRONG against the request or the phase plan: a rule implemented differently than specified, a missed edge case the request names, a broken contract (signature, key, return value, thrown error), state that is not updated or persisted, an off-by-one. Not style, naming, formatting, missing comments, or work that belongs to a later phase.
+
+Each finding: file:line — what the request requires — what the code does instead.
+
+End your answer with exactly one line, the last line:
+VERDICT: APPROVE   (no defect found)
+VERDICT: REJECT    (at least one defect above)

@@ -3,6 +3,7 @@
  */
 
 import { trace, type Trace } from '../trace.js';
+import { withTransientRetry } from '../llm/transient.js';
 import { pendingCorpusStats } from '../indulge/inject.js';
 import { execSync, execFileSync } from 'node:child_process';
 import { llmChat, parseToolCalls, replyTruncated, unexecutedCallText, renderToolResult, activeModelId } from '../llm/manager.js';
@@ -96,7 +97,7 @@ async function runTurn(rawInput: string): Promise<void> {
   resetSkepticPass();
   st.noEditReportAsked = false;
   st.actionHoldAsked = false;
-  st.planHoldOpen = -1;
+  st.phaseReviews = 0;
   st.diffReviewShown = false;
   st.verificationExhausted = false;
   st.verificationAccount = '';
@@ -295,7 +296,12 @@ async function runTurn(rawInput: string): Promise<void> {
       const think = turn.thinkNext ?? undefined;
       turn.thinkNext = null;
       if (think) openRound?.set('think', think);
-      response = await llmChat(messages, { requireToolCall: HEADLESS && !wantsProse, embeddings: pendingCorpusStats(), ...(think ? { think } : {}) });
+      // A provider outage waits and asks again inside the SAME round — see llm/transient.ts.
+      response = await withTransientRetry(
+        () => llmChat(messages, { requireToolCall: HEADLESS && !wantsProse, embeddings: pendingCorpusStats(), ...(think ? { think } : {}) }),
+        st.turnAbort?.signal,
+        (note) => addMessage('system', note),
+      );
     } catch (err) {
       setAgentStatus('');
       if (st.nudgeForQueuedMessage) {

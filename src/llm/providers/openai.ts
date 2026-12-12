@@ -32,6 +32,7 @@
  */
 
 import OpenAI from 'openai';
+import { LlmCallError } from '../transient.js';
 import type {
   GenerateOptions, GenerateResult, LlmMessage, LlmProvider, ModelCatalog, ModelEntry, ProviderStatus, TokenUsage,
 } from '../provider.js';
@@ -129,6 +130,18 @@ export async function openAiEmbed(texts: string[], embedModel: string): Promise<
  * 402 gets a line of its own because it is the one failure that looks like a bug and is not: the key
  * is valid, the endpoint is up, and the account simply has no money in it.
  */
+/** A failure about the moment, not the request — see `llm/transient.ts`. A user abort is not one. */
+function isTransient(err: unknown): boolean {
+  if (!(err instanceof OpenAI.APIError) || err instanceof OpenAI.APIUserAbortError) return false;
+  const s = err.status;
+  return s === undefined || s === 408 || s === 429 || s >= 500;
+}
+
+/** The provider's error as ayin throws it: the rendered message, plus whether waiting would help. */
+function callError(err: unknown, v: CompatVendor = OPENAI): LlmCallError {
+  return new LlmCallError(describe(err, v), err instanceof OpenAI.APIError ? err.status : undefined, isTransient(err));
+}
+
 function describe(err: unknown, v: CompatVendor = OPENAI): string {
   if (err instanceof OpenAI.APIError) {
     const detail = (err.message || 'request failed').slice(0, 300);
@@ -516,11 +529,11 @@ export function createOpenAiProvider(vendorId: string = 'openai'): LlmProvider {
          */
         const effortFixed = noteEffortRefusal(model(v), err);
         const repaired = effortFixed ? null : await resolveUnknownDefault(key, err);
-        if (!effortFixed && !repaired) throw new Error(describe(err, v));
+        if (!effortFixed && !repaired) throw callError(err, v);
         try {
           completion = await client(key, v).chat.completions.create(req(repaired ?? model(v)));
         } catch (err2) {
-          throw new Error(describe(err2));
+          throw callError(err2, v);
         }
       }
 
