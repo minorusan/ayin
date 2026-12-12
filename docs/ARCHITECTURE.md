@@ -3636,6 +3636,8 @@ Prompts section): `ayin/qaCriteria`, `ayin/qaReview`, `ayin/planTriage`, `ayin/p
 `qa/baseline*` criteria, and `plan/*`. **Env:** `AYIN_QA=0|1`, `AYIN_PLAN=0|1` (`0` kills, `1` forces
 the session toggle on — the only way to exercise either gate headlessly),
 `AYIN_PLAN_GRAPH=0` (the prose document instead of the default actionable plan), `AYIN_PLAN_DIR`,
+`AYIN_PLAN_SCAFFOLD=0` (a new project is planned from the request alone: no type template, no template
+deliverables — `planExecutorForPlan` in `plan/index.ts`; the `scaffold` tool is unaffected),
 `AYIN_QA_PORT`, `AYIN_QA_PORT_DENY`.
 
 ### Every message carries its token cost — the server's count, never an estimate

@@ -96,6 +96,7 @@ import { checkDeliverables } from '../executors/deliverables.js';
 import { classifyProjectType, requestNeedsMoreThanScaffold } from '../executors/classify.js';
 import { detectProject, describeProject, isFreshDirectory } from '../executors/detect.js';
 import { planExecutorFor } from '../executors/registry.js';
+import { basePlanExecutor } from '../executors/plan/base/index.js';
 import type { ProjectContext } from '../executors/types.js';
 import { ensureToolRuntime } from '../tool-wiring.js';
 import { buildActionablePlan, buildPhasedPlan, isActionablePlanEnabled, renderDeliverableList, renderPhaseIndex } from './plan.js';
@@ -325,6 +326,23 @@ export function resolvePlanApproval(rawInput: string): { input: string; notice: 
  * not touched. This is the other half, and it is deliberately the only place in plan mode that
  * writes anything outside `.ayin/`.
  */
+/**
+ * `AYIN_PLAN_SCAFFOLD=0` — a NEW project is planned from the request alone.
+ *
+ * Measured on a Flutter build-from-spec task: the type's executor wrote its template (AutoRoute,
+ * build_runner, a log viewer — 15 files the spec never asked for), required its router and
+ * `@RoutePage` views as deliverables, and its `pub get` did not resolve on the installed SDK. One
+ * phase's subagent then spent 17 minutes regenerating `app_router.gr.dart` until it was declared lost.
+ * So the switch replaces the TYPE's executor, not only its scaffold: the template's deliverables and
+ * layout would otherwise demand the same architecture with nothing on disk. The `scaffold` tool the
+ * model can call itself is untouched — this only stops plan mode from imposing it.
+ */
+function planExecutorForPlan(ctx: ProjectContext): PlanExecutor {
+  if (!(ctx.greenfield && process.env.AYIN_PLAN_SCAFFOLD === '0')) return planExecutorFor(ctx);
+  log('INFO', 'plan_scaffold_off', { project: ctx.type });
+  return { ...basePlanExecutor, scaffold: () => [] };
+}
+
 function applyPlanScaffold(ctx: ProjectContext, executor: PlanExecutor): string[] {
   const made = executor.scaffold(ctx);
   if (made.length) log('INFO', 'plan_scaffold_applied', { files: String(made.length), project: ctx.type });
@@ -518,7 +536,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
     const ctx = pending.projectDir
       ? detectProject(pending.cwd, pending.request, pending.projectDir)
       : detectProject(pending.cwd, pending.request);
-    const executor = planExecutorFor(ctx);
+    const executor = planExecutorForPlan(ctx);
     const projectRoot = ctx.targetDir ? join(ctx.root, ctx.targetDir) : ctx.root;
     const made = pending.mode === 'build' ? applyPlanScaffold(ctx, executor) : [];
     if (made.length) addMessage('system', `Scaffolded ${made.length} path(s) — ${made.map((f) => shortPath(f, projectRoot)).join(', ')}`);
@@ -664,7 +682,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
         log('INFO', 'plan_type_classified', { type: guessed });
       }
     }
-    const executor = planExecutorFor(ctx);
+    const executor = planExecutorForPlan(ctx);
 
     // TRIAGE'S VETO IS ABOUT FEATURE COUNT, AND THAT IS NOT THE ONLY REASON TO PLAN.
     //
