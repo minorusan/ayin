@@ -80,8 +80,8 @@ export const tool: Tool = {
       c.resource('outBytes', img.outBytes);
       c.set('format', img.format);
       return `Attached ${raw} (${img.origDims} → ${img.outDims}, ${img.format}, ${(img.outBytes / 1024).toFixed(0)} KB). `
-        + `It travels with your next message, so you see it as you answer — say what you expected, then `
-        + `judge whether that is what it shows.`;
+        + `It travels with your next message only — later calls will not have it — so say what you expected, `
+        + `then write down what it shows before you call anything else.`;
     } catch (err) {
       return `Error: could not read ${raw} as an image — ${err instanceof Error ? err.message : String(err)}`;
     }

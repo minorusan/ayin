@@ -77,5 +77,26 @@ console.log('\nthe live runtime, when there is one');
   }
 }
 
+console.log('\nlook images reach the newest point of an OpenAI-compatible call');
+{
+  const { openAiMessages } = await import('../dist/llm/providers/openai.js');
+  const IMG = 'iVBORw0KGgoAAAA';
+  const midTask = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'make a picture like reference.png' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'look', arguments: { path: 'reference.png' } }] },
+    { role: 'tool', toolCallId: 'c1', content: 'Attached reference.png' },
+  ];
+  const out = openAiMessages(midTask, [IMG]);
+  const last = out.at(-1);
+  ok(out.length === 5 && last.role === 'user' && Array.isArray(last.content)
+    && last.content.some((p) => p.type === 'image_url' && p.image_url.url.startsWith('data:image/png;base64,')),
+    'mid-task (ends in a tool result): the image rides a NEW user message at the end');
+  ok(typeof out[1].content === 'string', "and the operator's request rounds back is left as plain text");
+  const fresh = openAiMessages(midTask.slice(0, 2), [IMG]);
+  ok(fresh.length === 2 && Array.isArray(fresh[1].content), 'a call that ends on the user message attaches to it, no extra message');
+  ok(openAiMessages(midTask, []).every((m) => !Array.isArray(m.content)), 'no image queued: no image parts anywhere');
+}
+
 console.log(failures ? `\nvision check: ${failures} FAILED` : '\nvision check: ok');
 process.exit(failures ? 1 : 0);

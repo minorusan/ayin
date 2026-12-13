@@ -704,7 +704,7 @@ const DEFAULT_PREVIEW_LINES = 2;
  * prints JSON cannot inject a blessed tag any more than `escapeBlessedTags` would have let it.
  */
 const PROSE_TOOLS = new Set([
-  'subagent', 'explore', 'finish', 'corpus_search', 'web_search', 'ayin_help',
+  'subagent', 'explore', 'finish', 'corpus_search', 'web_search', 'web_fetch', 'ayin_help',
 ]);
 
 /** Shared with the Ctrl+O browser, so a card and its full output never disagree about what they are. */

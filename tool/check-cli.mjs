@@ -23,7 +23,7 @@
  */
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { join } from 'node:path';
 
 const REPO = new URL('..', import.meta.url).pathname;
@@ -109,7 +109,7 @@ import { execFileSync, spawn } from 'node:child_process';
 
 const fullMode = readFileSync(join(REPO, 'src/full-mode.ts'), 'utf-8');
 if (/argv\.includes\('--full'\)/.test(fullMode)) ok('--full is defined in exactly one place');
-else failures.push('src/full-mode.ts no longer reads --full from argv');
+else fail('src/full-mode.ts no longer reads --full from argv');
 
 // One call site per switch. Named individually so a failure says WHICH one went missing.
 const wiring = [
@@ -120,16 +120,18 @@ const wiring = [
 for (const [label, rel, what] of wiring) {
   const src = readFileSync(join(REPO, rel), 'utf-8');
   if (/isFullMode\(\)/.test(src)) ok(`--full still reaches ${what} (${label})`);
-  else failures.push(`${label} no longer consults isFullMode() — ${what} is silently off under --full`);
+  else fail(`${label} no longer consults isFullMode() — ${what} is silently off under --full`);
 }
 
 // The guard --full must NOT buy. It runs above every permission rule and denies under any skip flag,
 // because a push is unrecoverable and public.
 const perms = readFileSync(join(REPO, 'src/permissions.ts'), 'utf-8');
-if (/if \(HEADLESS \|\| skipPermissions \|\| READONLY\) \{[\s\S]{0,240}?return 'deny'/.test(perms)) {
+// `deniedWithoutAsking()` is HEADLESS || skipPermissions || READONLY, in one place (permissions.ts).
+if (/export function deniedWithoutAsking\(\)[^{]*\{\s*return HEADLESS \|\| skipPermissions \|\| READONLY;/.test(perms)
+  && /if \(deniedWithoutAsking\(\)\) \{[\s\S]{0,240}?return 'deny'/.test(perms)) {
   ok('a dangerous op is still DENIED under a skip flag — no flag turns that off');
 } else {
-  failures.push('the dangerous-op guard no longer denies under skipPermissions');
+  fail('the dangerous-op guard no longer denies under skipPermissions');
 }
 
 /** Launch the real binary and return its stdout. */
@@ -155,10 +157,10 @@ function launch(args) {
 
 const typo = launch(['--ful']);
 if (typo.code === 2 && /unknown option --ful/.test(typo.err)) ok('a mistyped flag exits 2 and names itself');
-else failures.push(`--ful gave code ${typo.code}: ${typo.err.slice(0, 160)}`);
+else fail(`--ful gave code ${typo.code}: ${typo.err.slice(0, 160)}`);
 
 if (/Known options on a bare launch/.test(typo.err)) ok('and the error lists what IS accepted');
-else failures.push('the rejection did not list the known options');
+else fail('the rejection did not list the known options');
 
 /**
  * A MISTYPED SUBCOMMAND MUST NOT LAUNCH A SESSION.
@@ -234,6 +236,10 @@ for (const [cmd, expect] of [['diff', /serve the working tree/], ['sprint', /ser
   g('add', '-A'); g('commit', '-qm', 'base');
   writeFileSync(join(repo, 'nested/a.ts'), 'export const a = 2;\n');
 
+  // 7773 is held for the whole test, so the bind ALWAYS walks up a port. A failed attempt's 'listening'
+  // callback once survived it and fired first: the page URL named 7773 — another session's server.
+  const blocker = createServer();
+  await new Promise((r) => { blocker.once('error', r); blocker.listen(7773, '0.0.0.0', r); });
   // Launched from the SUBDIRECTORY on purpose.
   const child = spawn(process.execPath, [join(REPO, 'dist/index.js'), 'diff', '--no-open'],
     { cwd: join(repo, 'nested'), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -263,6 +269,10 @@ for (const [cmd, expect] of [['diff', /serve the working tree/], ['sprint', /ser
     if (!page.includes('nested/a.ts')) fail('the served page does not carry the changed file');
     else ok('the page it serves is real — the changed file is on it');
   }
+  const ports = [...out.matchAll(/http:\/\/[\d.]+:(\d+)\/diff/g)].map((m) => m[1]);
+  if (ports.includes('7773') || new Set(ports).size !== 1) {
+    fail(`with 7773 taken, the printed URLs name ports ${ports.join(', ')} — not one port it actually bound`);
+  } else ok('with 7773 taken, every printed URL names the one port it really bound');
 
   /**
    * AND IT IS REACHABLE FROM A PHONE, which is the whole reason the bind is not loopback.
@@ -337,6 +347,7 @@ for (const [cmd, expect] of [['diff', /serve the working tree/], ['sprint', /ser
   if (!/no longer served/.test(out)) fail('and it says the page is gone rather than dying silently');
   else ok('and says the page is gone');
 
+  blocker.close();
   rmSync(repo, { recursive: true, force: true });
 }
 
@@ -344,7 +355,7 @@ for (const [cmd, expect] of [['diff', /serve the working tree/], ['sprint', /ser
 // valid one frame down, which is why the check returns early when argv[2] names a subcommand.
 const sub = launch(['indulge', '--status']);
 if (!(sub.code === 2 && /unknown option/.test(sub.err))) ok("a subcommand's own flags are NOT validated here");
-else failures.push('subcommand flags were rejected by the bare-launch whitelist');
+else fail('subcommand flags were rejected by the bare-launch whitelist');
 
 console.log(failures.length ? `\ncli check: ${failures.length} FAILED` : '\ncli check: ok');
 process.exit(failures.length ? 1 : 0);

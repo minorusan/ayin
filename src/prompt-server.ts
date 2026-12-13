@@ -557,7 +557,22 @@ function bind(
   tries = PORT_TRIES,
   onReady?: ServerReady,
 ): void {
+  // `listen(port, cb)` would attach cb as a 'listening' listener that a FAILED attempt never removes: the
+  // retry's success then fired the stale one first, so a second session recorded the port it did NOT get
+  // and pointed its own page links at another session's server. Each attempt removes its own listener.
+  const onListening = (): void => {
+    chosenPort = port;
+    publish({ pid: process.pid, port, cwd, startedAt: new Date().toISOString() });
+    log('INFO', 'prompt_server_started', { port: String(port), cwd, lan: lanAddress() ?? 'none' });
+    // The record is a claim that this port is live. It must not outlive the process that made it.
+    const clean = () => unpublish(process.pid);
+    process.on('exit', clean);
+    process.on('SIGINT', clean);
+    process.on('SIGTERM', clean);
+    onReady?.({ port });
+  };
   server.once('error', (err: NodeJS.ErrnoException) => {
+    server.off('listening', onListening);
     if (err.code === 'EADDRINUSE' && tries > 1) {
       log('INFO', 'server_port_taken', { port: String(port) });
       bind(server, cwd, port + 1, tries - 1, onReady);
@@ -571,15 +586,6 @@ function bind(
       : err.message });
   });
 
-  server.listen(port, '0.0.0.0', () => {
-    chosenPort = port;
-    publish({ pid: process.pid, port, cwd, startedAt: new Date().toISOString() });
-    log('INFO', 'prompt_server_started', { port: String(port), cwd, lan: lanAddress() ?? 'none' });
-    // The record is a claim that this port is live. It must not outlive the process that made it.
-    const clean = () => unpublish(process.pid);
-    process.on('exit', clean);
-    process.on('SIGINT', clean);
-    process.on('SIGTERM', clean);
-    onReady?.({ port });
-  });
+  server.once('listening', onListening);
+  server.listen(port, '0.0.0.0');
 }

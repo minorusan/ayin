@@ -1,0 +1,1 @@
+Dispatch phase {{PHASE}} again before anything else: subagent(plan="{{FILE}}") with a task that lists exactly what failed above. Do not fix it yourself — while it is open, write_file and str_replace are refused for you.

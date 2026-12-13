@@ -64,13 +64,24 @@ interface WhitelistEntry {
  */
 const READONLY_EXTRA = new Set(['finish', 'list_dir', 'find_references', 'expand_method']);
 
-// Default safe tools — read-only, no side effects
+// Default safe tools — read-only, no side effects. `list_dir` belongs here with `find_files`: asking
+// "Allow list_dir?" before the very first look at a folder the operator just pointed at made an ordinary
+// "read the files in inputs/" request open with a permission popup, while the reads after it did not.
 const whitelist: WhitelistEntry[] = [
   { tool: 'read_file' },
   { tool: 'read_files' },
   { tool: 'grep' },
   { tool: 'find_files' },
+  { tool: 'list_dir' },
   { tool: 'web_search' },
+  { tool: 'web_fetch' },
+  // Reads an image file into the next model call — the image twin of read_file.
+  { tool: 'look' },
+  // Not a side effect at all: it only switches this turn from chat to task. Every edit after it still
+  // asks. Prompting for it read "Allow start_task? … Allow all start_task starting with \"Create\"".
+  { tool: 'start_task' },
+  // The end of a task: a report, nothing on disk. Asking read "Allow finish? … starting with \"Created\"".
+  { tool: 'finish' },
 ];
 
 /**
@@ -102,7 +113,58 @@ export function dangerousShellOp(command: string): string | null {
   return null;
 }
 
+/**
+ * A SHELL PREFIX APPROVES COMMANDS, NOT STRINGS THAT START WITH THEM.
+ *
+ * Matching `command.startsWith(prefix)` meant "Allow all bash starting with arduino-cli" also approved
+ * `arduino-cli version && rm -rf ~`, and the offer built from `cd <project> && arduino-cli compile …` was
+ * "starting with cd <project>" — one keystroke from approving anything run from that folder. Measured in a
+ * mentoring session: the agent prefixed every command with `cd <cwd> &&`, so the approval the operator had
+ * given (`arduino-cli`) never matched and the only prefixes offered were the dangerous ones.
+ *
+ * So: split on && || ; | and newlines; a bare `cd <dir>` part is navigation and is skipped; EVERY other
+ * part must start with an approved prefix at a word boundary; a command substitution, a backtick or a
+ * redirect into a file matches nothing (those are where a harmless head hides a harmful body).
+ */
+function shellParts(command: string): string[] {
+  return command.split(/&&|\|\||;|\||\n/).map((p) => p.trim()).filter(Boolean);
+}
+const CD_ONLY = /^cd(\s+\S+)?$/;
+function hidesWork(command: string): boolean {
+  const scrubbed = command.replace(/\d?>&\d/g, '').replace(/\d?>>?\s*\/dev\/null\b/g, '');
+  return /\$\(|`|<\(|>/.test(scrubbed);
+}
+/** The part of a shell command an approval is about: its first part that is not a `cd`. */
+export function shellHead(command: string): string {
+  return shellParts(command).find((p) => !CD_ONLY.test(p)) ?? '';
+}
+/**
+ * A pipe stage that only reshapes the text it is given. "Allow all du" approving `du … | sort -hr | head`
+ * is what the operator meant; refusing it made every prefix useless for the commonest shape of a read.
+ * Only after a `|` (as a first command they would be approvals nobody gave), and never with an
+ * option that writes (`sort -o`, `uniq in out` is excluded by refusing a second operand-free form).
+ */
+const PIPE_FILTER = /^(sort|head|tail|wc|grep|cut|uniq|tr|column|numfmt)(\s|$)/;
+function isPipeFilter(part: string): boolean {
+  return PIPE_FILTER.test(part) && !/(^|\s)(-o|--output)(\s|=|$)/.test(part) && !/^uniq\s+(\S+\s+){0,}[^-\s]\S*\s+[^-\s]\S*$/.test(part);
+}
+
+export function shellPrefixApproves(command: string, prefixes: string[]): boolean {
+  if (!prefixes.length || hidesWork(command)) return false;
+  // Each `&&`/`||`/`;`/newline segment is a command; within one, stages after the first `|` may be filters.
+  const work = command.split(/&&|\|\||;|\n/).flatMap((seg) => {
+    const [first, ...rest] = seg.split('|').map((p) => p.trim()).filter(Boolean);
+    if (first === undefined) return [];
+    return [first, ...rest.filter((p) => !isPipeFilter(p))];
+  }).filter((p) => !CD_ONLY.test(p));
+  return work.length > 0 && work.every((part) => prefixes.some((pre) => part === pre || part.startsWith(`${pre} `)));
+}
+
 export function isWhitelisted(tool: string, params: Record<string, string>): boolean {
+  if (tool === 'bash') {
+    if (whitelist.some((e) => e.tool === 'bash' && !e.prefix)) return true;
+    return shellPrefixApproves(params.command || '', whitelist.filter((e) => e.tool === 'bash' && e.prefix).map((e) => e.prefix!));
+  }
   for (const entry of whitelist) {
     if (entry.tool !== tool) continue;
     if (!entry.prefix) return true; // tool-level whitelist
@@ -216,8 +278,10 @@ export async function checkPermission(
   }
   if (isWhitelisted(tool, params)) return 'allow';
 
-  // Build prefix options for "allow all starting with..."
-  const prefixParts = primaryValue.split(/\s+/);
+  // Build prefix options for "allow all starting with..." — for a shell command, from the part the
+  // approval is about (never a leading `cd`), and none at all when it hides work a prefix cannot see.
+  const prefixBase = tool === 'bash' ? (hidesWork(primaryValue) ? '' : shellHead(primaryValue)) : primaryValue;
+  const prefixParts = prefixBase.split(/\s+/).filter(Boolean);
   const prefixOptions: string[] = [];
   if (prefixParts.length >= 2) {
     // e.g. "npm install express" → offer "npm install" and "npm"
@@ -280,4 +344,12 @@ export async function checkPermission(
   }
 
   return 'allow';
+}
+
+/** A denied call as the explanation prompt sees it: every parameter whole, a write's body cut to its
+ *  size (the explanation is about what the call would do, not about the content it would write). */
+export function deniedCallText(params: Record<string, string>): string {
+  return Object.entries(params)
+    .map(([k, v]) => (k === 'content' && v.length > 400 ? `${k}=<${v.length} chars>` : `${k}=${v.length > 4000 ? `${v.slice(0, 4000)}…` : v}`))
+    .join(', ');
 }

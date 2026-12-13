@@ -48,7 +48,7 @@ const POLLABLE = new Set(['status']);
 export const TREE_SAFE = new Set([
   'read_file', 'read_files', 'grep', 'find_files', 'list_dir', 'explore', 'corpus_search', 'docs_search',
   'prefab_inspect', 'animator_inspect', 'ayin_help', 'status', 'jira', 'jira_ticket', 'sentry',
-  'slack', 'web_search', 'load_tools', 'test_connectors',
+  'slack', 'web_search', 'web_fetch', 'look', 'load_tools', 'test_connectors',
 ]);
 
 /**

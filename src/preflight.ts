@@ -48,6 +48,8 @@ const NO_MODEL_NEEDED = new Set([
   'sprint',
   // `debug` copies files that already exist — it must work when nothing else does.
   'debug',
+  // `session` talks to sessions that are already running over loopback HTTP; the model is theirs.
+  'session',
   // `unity` reads and edits Unity assets and runs Unity's own test runner. Every part of it is a parser,
   // a grep or a subprocess — there is nothing for a model to do, and demanding one would make the toolkit
   // unusable on exactly the machine where the endpoint has gone away.

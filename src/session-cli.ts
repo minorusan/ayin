@@ -46,7 +46,7 @@ function usage(): number {
   process.stderr.write(
     'usage: ayin session list [--json]\n'
     + '       ayin session send <session> <message…|-> [--no-wait] [--all] [--json]\n'
-    + '       ayin session wait <session> <message-id> [--all] [--json]\n'
+    + '       ayin session wait <session> [<message-id>] [--all] [--json]   (no id: the newest message)\n'
     + '       ayin session prompts <session> [--json]\n'
     + '       ayin session reply <session> <prompt-id> <option-id>\n'
     + '<session> is a session id or any unique prefix of one. Exit 3: the turn waits on a prompt.\n');
@@ -163,9 +163,17 @@ async function target(idOrPrefix: string): Promise<{ base: string; sessionId: st
 
 async function waitCmd(args: string[]): Promise<number> {
   const a = splitArgs(args, ['--all', '--json']);
-  if (!a || a.words.length !== 2) return usage();
+  if (!a || a.words.length < 1 || a.words.length > 2) return usage();
   const { base } = await target(a.words[0]);
-  return follow(base, a.words[1], a.flags);
+  // No id: the newest message sent to this session. A lost id (a scrolled-away line, a piped `tail`)
+  // otherwise left no way back to a turn that was still running.
+  let id = a.words[1];
+  if (!id) {
+    const info = await getJson<RemoteSessionInfo>(`${base}/api/session`);
+    if (!info.body.lastMessageId) throw new Error('no message has been sent to this session from outside yet');
+    id = info.body.lastMessageId;
+  }
+  return follow(base, id, a.flags);
 }
 
 async function promptsCmd(args: string[]): Promise<number> {

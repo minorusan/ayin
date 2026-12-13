@@ -822,7 +822,7 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
     approval.storePending({
       request: 'investigate how x works across the repo', goal: '', projectDir: '', planPath: join(root, '.ayin', 'plans', 'q.md'),
       mode: 'investigate', contextBody: 'BODY', cwd: process.cwd(), createdAt: new Date().toISOString(),
-      phases: [{ phase: { id: 1, title: 'ui', goal: 'g', doneWhen: 'd' }, steps: [step({})], file: phaseFile }],
+      phases: [{ phase: { id: 1, title: 'ui', goal: 'g', doneWhen: 'd' }, steps: [step({ verifyCmd: 'exit 1' })], file: phaseFile }],
     });
     planMod.resolvePlanApproval('go');
     await planMod.runPlan('investigate how x works across the repo', '');
@@ -830,6 +830,19 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
     ok(/phase 1 ui/.test(refusal ?? '') && refusal.includes(phaseFile), 'while a phase is open, write_file is refused and the refusal names the phase to dispatch', refusal ?? 'null');
     ok(planEditRefusal('str_replace') !== null, '  → str_replace too');
     ok(planEditRefusal('read_file') === null && planEditRefusal('bash') === null && planEditRefusal('subagent') === null, '  → reading, bash and subagent stay allowed');
+    // A failed phase must be answered with what the edit gate allows (eval run: the parent read "Fix what
+    // the failing check names", was refused three times and was declared lost). Without confirm commands
+    // a worked phase is done and the gate opens, so there "fix it" is the true answer.
+    const noSpec = await progress.notePhaseWorked(phaseFile, Date.now());
+    ok(planEditRefusal('str_replace') === null && /Fix what failed/.test(noSpec) && !/refused/.test(noSpec),
+      'a failed phase with no confirm commands: the gate opens and the parent is told to fix it', noSpec.slice(-200));
+    const confirmMod = await import(`file://${join(DIST, 'plan', 'confirm.js')}`);
+    confirmMod.writeConfirmSpec(phaseFile, { cwd: root, commands: ['exit 1'] });
+    const held = await progress.notePhaseWorked(phaseFile, Date.now());
+    ok(planEditRefusal('str_replace') !== null && held.includes(`subagent(plan="${phaseFile}")`) && !/Fix what/.test(held),
+      'a phase whose confirm did not pass: the gate holds and the parent is told to dispatch it again', held.slice(0, 300));
+    const block = progress.planProgressBlock();
+    ok(block.includes(`subagent(plan="${phaseFile}")`) && !/Fix it before/.test(block), '  → the live progress block says the same', block.slice(-300));
     process.env.AYIN_PLAN = '0';
     const fresh = await planMod.runPlan('an unrelated request', '');
     ok(fresh === null && !progress.planProgressActive() && planMod.carryPlanIntoRestart() === false, 'an ordinary next turn plans afresh and leaves nothing to carry');

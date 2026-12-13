@@ -458,6 +458,47 @@ function dataUrl(b64: string): string {
 }
 
 /**
+ * The chat messages for one call, with any `look` images on the NEWEST point of the conversation.
+ *
+ * Mid-task the conversation ends in tool results, and the last USER message is the operator's request
+ * from many rounds back. Attaching the picture there put it behind dozens of messages, on the one call
+ * it rides on, and a model that answered with a tool call never wrote down what it saw: it then
+ * described a reference it had looked at from the docs it read next ("pale watercolor blue sky" for a
+ * pink one). The API allows a user message after tool results, so the images get one, at the end.
+ * (ollama.ts already attaches to the last message.)
+ */
+export function openAiMessages(
+  messages: LlmMessage[],
+  images: string[],
+): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+  const out: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = messages.map((mm) => {
+    if (mm.toolCalls?.length) {
+      return {
+        role: 'assistant' as const,
+        content: mm.content || null,
+        tool_calls: mm.toolCalls.map((c) => ({
+          id: c.id, type: 'function' as const,
+          function: { name: c.name, arguments: JSON.stringify(c.arguments) },
+        })),
+      };
+    }
+    if (mm.role === 'tool' && mm.toolCallId) {
+      return { role: 'tool' as const, tool_call_id: mm.toolCallId, content: mm.content };
+    }
+    return { role: mm.role as 'system' | 'user' | 'assistant', content: mm.content };
+  });
+  if (!images.length) return out;
+  const parts = images.map((b64) => ({ type: 'image_url' as const, image_url: { url: dataUrl(b64) } }));
+  const last = messages[messages.length - 1];
+  if (last && last.role === 'user' && !last.toolCalls?.length && !last.toolCallId) {
+    out[out.length - 1] = { role: 'user', content: [{ type: 'text', text: last.content }, ...parts] };
+  } else {
+    out.push({ role: 'user', content: [{ type: 'text', text: 'The image from your look call:' }, ...parts] });
+  }
+  return out;
+}
+
+/**
  * One factory, one vendor. `createOpenAiProvider()` is OpenAI, as every existing caller means; passing
  * a vendor id points the same implementation at another OpenAI-compatible endpoint.
  */
@@ -479,33 +520,9 @@ export function createOpenAiProvider(vendorId: string = 'openai'): LlmProvider {
       // Drained ONCE, outside `req` — the self-repairs below rebuild the request, and a second drain
       // would hand the retry an empty queue and silently lose the image.
       const images = providerPendingImages();
-      const lastUser = messages.map((mm) => mm.role).lastIndexOf('user');
       const req = (m: string): OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming => ({
         model: m,
-        messages: messages.map((mm, i) => {
-          if (mm.toolCalls?.length) {
-            return {
-              role: 'assistant' as const,
-              content: mm.content || null,
-              tool_calls: mm.toolCalls.map((c) => ({
-                id: c.id, type: 'function' as const,
-                function: { name: c.name, arguments: JSON.stringify(c.arguments) },
-              })),
-            };
-          }
-          if (mm.role === 'tool' && mm.toolCallId) {
-            return { role: 'tool' as const, tool_call_id: mm.toolCallId, content: mm.content };
-          }
-          const role = mm.role as 'system' | 'user' | 'assistant';
-          if (!images.length || i !== lastUser) return { role, content: mm.content };
-          return {
-            role: 'user' as const,
-            content: [
-              { type: 'text' as const, text: mm.content },
-              ...images.map((b64) => ({ type: 'image_url' as const, image_url: { url: dataUrl(b64) } })),
-            ],
-          };
-        }),
+        messages: openAiMessages(messages, images),
         ...(opts?.temperature !== undefined ? { temperature: opts.temperature } : {}),
         ...(tools ? { tools } : {}),
         // See NEEDS_EFFORT_NONE. Only ever sent alongside tools, because that is the only combination

@@ -163,10 +163,12 @@ export interface RemoteSessionInfo {
   busy: boolean;
   interactive: boolean;
   lastSeq: number;
+  /** The newest message posted from outside — what `ayin session wait <session>` follows when no id is given. */
+  lastMessageId: string | null;
 }
 
 export function remoteSession(): RemoteSessionInfo {
-  return { sessionId: sessionIdOf(), pid: process.pid, cwd: process.cwd(), busy: isBusy(), interactive: input !== null, lastSeq: seq };
+  return { sessionId: sessionIdOf(), pid: process.pid, cwd: process.cwd(), busy: isBusy(), interactive: input !== null, lastSeq: seq, lastMessageId: [...jobs.keys()].pop() ?? null };
 }
 
 /**

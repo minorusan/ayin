@@ -240,6 +240,52 @@ async function fetchUrlContent(url: string): Promise<string> {
   }
 }
 
+const PAGE_CHARS = 40_000;
+
+/**
+ * WHAT STRIPPING TAGS THREW AWAY: where a link goes, and when a <time> is. Measured on a Telegram channel
+ * preview: every post's own link and full timestamp live in attributes, so the model was left with
+ * "12:59" and concluded "post links are not exposed". Links become `text [url]` (absolute http only,
+ * relative ones resolved against the page), and `<time datetime="…">` becomes its datetime.
+ */
+function keepLinksAndTimes(html: string, base: string): string {
+  return html
+    .replace(/<time\b[^>]*\bdatetime=["']([^"']+)["'][^>]*>[\s\S]*?<\/time>/gi, ' $1 ')
+    .replace(/<a\b[^>]*\bhref=["']([^"'#][^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+      let abs: string;
+      try { abs = new URL(decodeEntities(href), base).href; } catch { return inner; }
+      return /^https?:/i.test(abs) ? `${inner} [${abs}]` : inner;
+    });
+}
+
+/** One page as readable text for `web_fetch`. Unlike `fetchUrlContent` (best-effort inside a search),
+ *  every failure is reported: the agent asked for THIS page and must know why it did not get it. */
+export async function fetchPageText(url: string): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: { 'User-Agent': UA }, redirect: 'follow', signal: AbortSignal.timeout(20_000) });
+  } catch (err) {
+    return `Error: could not fetch ${url}: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  if (!res.ok) return `Error: ${url} answered HTTP ${res.status} ${res.statusText}`;
+  const type = res.headers.get('content-type') ?? '';
+  if (type && !/text|html|xml|json/i.test(type)) return `Error: ${url} is ${type}, not a text page`;
+  const body = await res.text();
+  const text = /html/i.test(type) || /<html|<body/i.test(body.slice(0, 2000))
+    ? stripTags(keepLinksAndTimes(body
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<(nav|footer|header|aside)[\s\S]*?<\/\1>/gi, ' '), res.url || url))
+    : body;
+  if (!text.trim()) return `Error: ${url} returned an empty page (it may need JavaScript or a login)`;
+  // WHEN, from the clock — the model has none. Asked "when did you check", it wrote a time an hour off.
+  const head = `${res.url !== url ? `${url} → ${res.url}` : url} · fetched ${new Date().toISOString()} · ${text.length} chars\n\n`;
+  return text.length > PAGE_CHARS
+    ? `${head}${text.slice(0, PAGE_CHARS)}\n\n[truncated at ${PAGE_CHARS} of ${text.length} chars]`
+    : head + text;
+}
+
 /** Rank + dedup the web hits (by URL and by leading snippet text). */
 function rankAndDedup(web: SearchResult[], terms: string[], maxResults: number): RankedResult[] {
   const scored: RankedResult[] = web

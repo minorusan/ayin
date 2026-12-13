@@ -37,7 +37,7 @@ import { beginRunAttribution } from './agent/tree.js';
 import { runAgentTurn } from './agent/turn.js';
 
 // The public surface, unchanged by the split: app.ts, background.ts and the check:* gates import these.
-export { interruptAgent, runningTools, enqueueAgentMessage } from './agent/control.js';
+export { interruptAgent, runningTools, enqueueAgentMessage, takeStrandedOperatorMessages } from './agent/control.js';
 export { getMaxRounds, isUnchained, criticEnabled } from './agent/task.js';
 export { clipForWindow, recordSlashTurn, restoreConversation, dedupeRepeatedResults, compressOldest, trimToContext } from './agent/window.js';
 export { buildMessages } from './agent/prompt.js';

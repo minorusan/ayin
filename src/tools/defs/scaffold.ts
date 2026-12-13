@@ -40,8 +40,10 @@ class Scaffold extends BaseTool {
   readonly icon = '🏗️';
   // The live text is prompts/tools/scaffold.txt (applyDescriptionOverrides); this is the fallback.
   readonly description =
-    'Create a NEW project — use this, never `flutter create`, `npm init` or a hand-written '
-    + 'manifest, whenever the user asks to start, scaffold or set up an app. Deterministic, no '
+    'Create a NEW python, node, unity or flutter app — use this, never `flutter create`, `npm init` or a '
+    + 'hand-written manifest, when the user asks to start, scaffold or set up one of those. Anything else '
+    + '(firmware, Arduino/ESP32 sketches, documents, scripts in other languages) is written directly, not '
+    + 'scaffolded. Deterministic, no '
     + 'model writes any of it; it ends with `git init` and a first commit. What each `type` gets: '
     + 'flutter — auto_route (Home → Settings → Logs), a logger whose sessions are searchable, '
     + 'shareable log files, every colour/font/size in lib/constants/app_constants.dart, a theme '
@@ -78,6 +80,21 @@ class Scaffold extends BaseTool {
     const asked = String(params.type ?? '').trim().toLowerCase();
     if (asked && !KNOWN.includes(asked as ProjectType)) {
       return deny('unknownType', `Error: type "${asked}" is not one of ${KNOWN.join(', ')}. Omit it to have it worked out.`);
+    }
+    /**
+     * FIRMWARE IS NOT ONE OF THE FOUR, WHATEVER `type` SAYS. Measured: "make an ESP32 humidity gadget
+     * here" was scaffolded with `type: node` — package.json, node_modules, a TypeScript entry point and a
+     * git repo around an Arduino sketch — and the agent's next move was `rm -rf` of the folder to undo it.
+     * An explicit type normally wins because the caller knows best; here the caller picked the nearest
+     * entry on a list that has no right answer, so the request is checked first.
+     */
+    // Only when nothing in the request names an app platform: "a flutter app that talks to an ESP32" is a
+    // flutter project, and refusing it would be the opposite mistake.
+    const embedded = APP_PLATFORM.test(about) ? null : EMBEDDED.exec(about);
+    if (embedded) {
+      return deny('notApp', `Refused: "${embedded[0]}" is microcontroller firmware, not a ${KNOWN.join(' / ')} app — `
+        + 'there is no template for it. Write the sketch and its notes directly (e.g. a <name>/<name>.ino folder for '
+        + 'arduino-cli); do not scaffold.');
     }
     // Created before detection (which reads the directory); a refusal below removes it again, so a
     // refused call leaves no empty folder behind.
@@ -202,6 +219,9 @@ class Scaffold extends BaseTool {
 }
 
 const KNOWN: ProjectType[] = ['python', 'node', 'unity', 'flutter'];
+/** Words that only describe microcontroller firmware — the class of project no template here fits. */
+const APP_PLATFORM = /\b(flutter|unity|python|node(\.?js)?|typescript|android|ios|mobile app|web ?app|website|server|backend)\b/i;
+const EMBEDDED = /\b(arduino|esp32|esp8266|esp-idf|platformio|micropython|circuitpython|raspberry pi pico|rp2040|stm32|attiny|atmega|\.ino)\b/i;
 
 /** What comes next, per type — stated so neither the agent nor the operator has to re-derive it. */
 const NEXT: Partial<Record<ProjectType, string>> = {

@@ -46,7 +46,7 @@ The endpoint is resolved by `llmBaseUrl()` in priority order: **`AYIN_MODEL_URL`
 > systemd unit, a CI file — has to name `AYIN_MODEL_URL`.
 
 Transport details: retries on transient errors, a long timeout (coder models can think for minutes),
-and image attach for vision turns.
+and image attach for vision turns. A `look` image rides exactly one call, on the NEWEST message: Ollama attaches it to the last message; the OpenAI-compatible provider (`openAiMessages`) appends a user message carrying it when the call ends in tool results, instead of the operator's request rounds back. The receipt tells the model to write down what it sees before its next tool call (`check:vision`).
 
 **Thinking is decided per call, never globally.** `think: true` is sent only on a call whose caller
 passed a reason (`LlmChatOptions.think`, a `ThinkReason`); everything else omits the field, which the
@@ -748,6 +748,12 @@ build of the turn, as a `<turn_context>` block prepended to that turn's prompt m
 yet, so nothing cached moves; afterwards it is ordinary append-only history, and the system message is
 byte-identical for the whole session. `check:rules` asserts both.
 
+Every user message (the turn's prompt and any message queued into a running turn) starts with
+`[sent Sun 2026-12-13 14:41 +02:00]` — and, after a gap of 10 minutes or more, `· 3 h 12 min after the previous
+message` (`agent/clock.ts`). The model has no clock; without it a resumed session reads as one continuous
+moment. It is history, so the cached prefix never moves; `placeTurnContext` strips it before matching the
+prompt against the task spec.
+
 Two bugs made this worse, both fixed with it. `windowSize` shipped as **20** in `prompts.ts` while
 `agent.ts` documents 0 (AUTO, trim by tokens) as the default, so the window slid by one message every
 round — no prefix reuse on any model, and the model forgot its own reads after ten calls. And
@@ -1233,6 +1239,7 @@ agent training or mentoring ayin, runs `ayin session list` and then `ayin sessio
 - **What comes back** is every chat line `addMessage` wrote between the post and the end of the job. Each
   line is clipped to 20k characters, and the log keeps the last 2000 lines. A job typed while idle ends when
   `handleInput` returns. A job queued into a running turn ends when that turn does (`noteIdle`).
+- **Port**: 7773, else the next free one. Each bind attempt removes its own `listening` listener when it fails; a surviving one fired on the retry's success and made a second session link its pages to the first session's port (`check:cli` holds 7773 to exercise this).
 - **Routes**, on the session's own server (port 7773 and up, recorded in `~/.ayin-cli/daemon-<pid>.json`):
   - `GET /api/session` returns the session id, busy flag and cwd.
   - `POST /api/session/message {sessionId, text}` returns 202 `{id, queued}`.
@@ -1255,7 +1262,8 @@ agent training or mentoring ayin, runs `ayin session list` and then `ayin sessio
   - A chat message posted while a prompt is open is refused with 409. The refusal names the prompt, its
     options and SendPromptReply: text typed at a popup is not an answer to it.
   - A long-poll returns as soon as a prompt opens, carrying `prompts`. `send` prints them and exits 3, and
-    `ayin session wait <session> <message-id>` follows the turn again after the reply.
+    `ayin session wait <session> <message-id>` follows the turn again after the reply; with no id it follows
+    the newest message (`lastMessageId` in `GET /api/session`), so a lost id is not a lost turn.
 
 ## sentinaile — a standing instruction, carried out on a schedule
 
@@ -2341,6 +2349,16 @@ too, but the prompt alone did not hold: on a five-phase Flutter run the parent w
 `lib/main.dart` itself through the UI phase, spent its window on compile errors no phase worker or
 review ever saw, and was declared lost. The edits belong to the worker, whose context is spent on
 that phase alone.
+
+Every text that tells the parent what to do about a phase that is not done goes through one helper,
+`redoPhase` (`plan/progress.ts`), under the gate's own condition: while the gate would refuse, it says
+dispatch the phase again (`phaseRedispatch.txt`, naming the plan file); otherwise, with no `subagent`
+or a phase without confirm commands (done once worked), it says fix it (`phaseFixYourself.txt`). That
+covers the failed-confirm result, the failed-verification result and the live progress block. Before
+this, all three said "fix it" to a parent whose edits were refused: on a build-from-spec Flutter run,
+phase 2's worker ran out of turns with 5 compile errors, the parent tried `str_replace` three times,
+was refused three times, was declared lost, restarted twice and ended with the errors still on disk.
+`check:plan` holds both cases.
 
 #### A failed phase re-plans the phases after it
 
@@ -6276,10 +6294,20 @@ colors come from `theme.ts` like every other widget.
 
 ## Permissions (`permissions.ts`)
 
-Read-only tools (`read_file`, `grep`, `find_files`, `explore`, `status`) are auto-allowed.
+Read-only tools (`read_file`, `read_files`, `grep`, `find_files`, `list_dir`, `web_search`, `web_fetch`, `look`, `explore`, `status`)
+are auto-allowed.
 `write_file`, `str_replace`, and `bash` prompt for approval in interactive mode (allow once /
 allow all / allow-all-with-prefix / deny). **Headless mode auto-approves** so unattended runs
 can finish — see the warning in `SETUP.md`.
+
+A bash prefix approval approves *commands*, not strings that start with it (`shellPrefixApproves`): the
+command is split on `&&` `||` `;` `|` and newlines, a bare `cd <dir>` part is skipped, and every other
+part must start with an approved prefix at a word boundary — except a text filter after a `|`
+(`sort`, `head`, `grep`, `wc`, … without `-o`), so "allow all du" covers `du … | sort -hr | head`; `$(…)`, backticks and a redirect into a file
+never match. The offered prefixes are built from the first part that is not a `cd`. Before this,
+"starting with arduino-cli" also approved `arduino-cli version && rm -rf ~`, and the only prefixes offered
+for `cd <project> && arduino-cli compile …` were `cd <project>` and `cd` — either one approves anything.
+`check:bang` holds the cases.
 
 ## Tracing (`trace.ts`) — one tree per session, on disk; OpenTelemetry out when asked
 

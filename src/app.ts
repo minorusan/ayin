@@ -43,7 +43,7 @@ import { toggleQaSession, forceQaNextTurn } from './qa/index.js';
 import { toggleSkepticSession, forceSkepticNextTurn } from './qa/skeptic.js';
 import { togglePresenterSession, forcePresenterNextTurn } from './presenter/index.js';
 import { isSubagent } from './subagents.js';
-import { runAgent, interruptAgent, enqueueAgentMessage, restoreConversation, recordSlashTurn, resumeInterruptedTurn } from './agent.js';
+import { runAgent, interruptAgent, enqueueAgentMessage, takeStrandedOperatorMessages, restoreConversation, recordSlashTurn, resumeInterruptedTurn } from './agent.js';
 import { setLeanTools, findToolBySlash, slashTools, loadTools } from './tools.js';
 import { startPromptServer, serverLanUrl, serverUrl } from './prompt-server.js';
 import { appendTurn as appendTicketTurn } from './sprint/chat.js';
@@ -607,7 +607,7 @@ async function handleInput(text: string): Promise<void> {
       return;
     }
 
-    enqueueAgentMessage(text);
+    enqueueAgentMessage(text, { operator: true });
     addMessage('system', 'Queued for the agent.');
     return;
   }
@@ -1718,6 +1718,12 @@ async function handleInput(text: string): Promise<void> {
   // reward service work" out of the next turn about something else entirely.
   clearPendingCorpus();
   busy = false;
+  const stranded = takeStrandedOperatorMessages();
+  if (stranded.length) {
+    addMessage('system', 'The turn ended before reading your queued message — running it now.');
+    void handleInput(stranded.join('\n\n'));
+    return;
+  }
   noteIdle();
 
   // Refresh token display

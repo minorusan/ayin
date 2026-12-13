@@ -2,6 +2,7 @@
  * One turn of the agent loop.
  */
 
+import { userMessageStamp } from './clock.js';
 import { trace, type Trace } from '../trace.js';
 import { withTransientRetry } from '../llm/transient.js';
 import { pendingCorpusStats } from '../indulge/inject.js';
@@ -147,7 +148,7 @@ async function runTurn(rawInput: string): Promise<void> {
   // again would put the question after its own answers.
   const continuing = st.resumedGoal !== '' && st.resumedGoal === userInput && conversationWindow.length > 0;
   st.resumedGoal = '';
-  if (!continuing) { pushToWindow('user', userInput); markTurnPrompt(); }
+  if (!continuing) { pushToWindow('user', `${userMessageStamp()}\n${userInput}`); markTurnPrompt(); }
   beginTurnJournal(userInput);
   pushMessage('user', userInput);
   st.interrupted = false;

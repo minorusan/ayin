@@ -190,6 +190,65 @@ ok(vetRewrite('rm -rf build', 'rm -rf build/') === 'rm -rf build/',
 ok(vetRewrite('git push origin man', 'git push origin main') === 'git push origin main',
   'correcting a push the operator typed is still a correction (the permission gate is elsewhere)');
 
+// ── a shell prefix approval approves commands, not strings that start with it ──
+// Measured: "allow all bash starting with arduino-cli" never matched `cd <cwd> && arduino-cli compile …`,
+// and the only prefixes offered for it were "cd <cwd>" and "cd" — which would approve anything at all.
+{
+  const pre = ['arduino-cli', 'npm test'];
+  const yes = (c) => P.shellPrefixApproves(c, pre);
+  ok(yes('arduino-cli compile --fqbn esp32:esp32:esp32 sketch'), 'an approved head runs');
+  ok(yes('cd /work/proj && arduino-cli compile sketch 2>&1'), '  → after a bare cd, and with 2>&1');
+  ok(yes('arduino-cli core list | grep esp32'), 'a pipe into a text filter (grep/sort/head…) is approved');
+  ok(!yes('arduino-cli core list | sh') && !yes('arduino-cli core list | xargs rm'), 'a pipe into anything else is NOT');
+  ok(!yes('arduino-cli core list | sort -o /etc/passwd') && !yes('arduino-cli core list | tee x'), '  → nor a filter that writes a file');
+  ok(!yes('sort big.txt'), 'a filter as the FIRST command is not approved by someone else\'s prefix');
+  ok(!yes('arduino-cli version && rm -rf ~'), 'an approved head chained to anything else is NOT approved');
+  ok(!yes('arduino-cli version $(rm -rf ~)') && !yes('arduino-cli version `id`'), 'command substitution is never approved by a prefix');
+  ok(!yes('arduino-cli version > ~/.bashrc') && yes('arduino-cli version >/dev/null'), 'a redirect into a file is not; /dev/null is');
+  ok(!yes('arduino-cli-evil x') && !yes('npm testx'), 'a prefix matches at a word boundary only');
+  ok(!yes('cd /tmp') && !yes(''), 'a bare cd approves nothing');
+  ok(P.shellHead('cd /work/proj && arduino-cli compile sketch') === 'arduino-cli compile sketch', 'offers are built from the first part that is not a cd');
+}
+
+// Tools with no side effect never open a popup (measured: "Allow list_dir?", "Allow start_task?" and
+// "Allow finish? … starting with \"Created\"" in one ordinary interactive session).
+for (const t of ['list_dir', 'start_task', 'finish', 'read_file', 'grep', 'find_files', 'web_search', 'web_fetch', 'look']) {
+  ok(P.isWhitelisted(t, { x: 'anything' }), `${t} is auto-allowed`);
+}
+ok(!P.isWhitelisted('write_file', { path: 'a' }) && !P.isWhitelisted('bash', { command: 'ls' }), 'writes and shell still ask');
+
+// The denial explanation is a context-free model call: it sees only what deniedCallText gives it.
+// A 57-char preview turned `rm -rf …/sandbox/backup-1 …/backup-2` into "I was deleting the sandbox".
+{
+  const cmd = 'rm -rf /home/u/project/sandbox/backup-1 /home/u/project/sandbox/backup-2';
+  ok(P.deniedCallText({ command: cmd }) === `command=${cmd}`, 'a denied command reaches the explanation whole');
+  ok(/content=<5000 chars>/.test(P.deniedCallText({ path: 'a.md', content: 'x'.repeat(5000) })), '  → a write body is reduced to its size');
+}
+
+// web_fetch keeps what stripping tags threw away (a post's link and full time) and says when it fetched.
+{
+  const W = await import(join(ROOT, 'dist/tools/web-search.js'));
+  const real = globalThis.fetch;
+  const page = (status, html) => async () => new Response(html, { status, headers: { 'content-type': 'text/html' } });
+  globalThis.fetch = page(200, '<html><body><a href="/chan/42"><time datetime="2026-12-13T10:38:25+00:00">12:38</time></a> Post text</body></html>');
+  const t = await W.fetchPageText('https://example.org/s/chan');
+  ok(t.includes('2026-12-13T10:38:25+00:00 [https://example.org/chan/42]'), "a post's full time and its own (resolved) link survive");
+  ok(/fetched \d{4}-\d\d-\d\dT/.test(t), 'the result says when it was fetched');
+  globalThis.fetch = page(403, 'no');
+  ok((await W.fetchPageText('https://example.org/x')).startsWith('Error:') , 'an HTTP error is an error, not empty text');
+  globalThis.fetch = real;
+}
+
+// Every user message carries when it was sent, and a long gap in words (the model has no clock).
+{
+  const C = await import(join(ROOT, 'dist/agent/clock.js'));
+  C.resetUserClock();
+  const t0 = new Date('2026-12-13T12:41:00Z');
+  ok(/^\[sent \w{3} \d{4}-\d\d-\d\d \d\d:\d\d [+-]\d\d:\d\d\]$/.test(C.userMessageStamp(t0)), 'a user message is stamped with weekday, date, time and zone');
+  ok(!/after the previous/.test(C.userMessageStamp(new Date(t0.getTime() + 3 * 60e3))), '  → a short pause says nothing more');
+  ok(/3 h 12 min after the previous message/.test(C.userMessageStamp(new Date(t0.getTime() + (3 * 60 + 15) * 60e3))), '  → coming back hours later is said in words');
+}
+
 console.log(fails ? `\nbang check: ${fails} FAILURE(S)\n` : '\nbang check: ok\n');
 process.exit(fails ? 1 : 0);
 

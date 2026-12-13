@@ -3282,5 +3282,24 @@ console.log('\nscaffold is the door to a new Flutter app');
     'ayin_help topic=scaffold returns the TOOL\'s page — the lookup that failed in the measured session', page.slice(0, 60));
 }
 
+// ── firmware is not scaffolded ──
+// Measured: "make an ESP32 humidity gadget here" was scaffolded with `type: node` (package.json, node_modules,
+// git) and the agent's next move was `rm -rf` of the folder. The four templates have no right answer for it.
+console.log('\nfirmware is written directly, never scaffolded');
+{
+  const src = readFileSync(join(REPO, 'src/tools/defs/scaffold.ts'), 'utf-8');
+  const re = (name) => new Function(`return ${src.match(new RegExp(`const ${name} = (\\/.*\\/i);`))[1]}`)();
+  const EMBEDDED = re('EMBEDDED'), APP = re('APP_PLATFORM');
+  const refused = (about) => !APP.test(about) && EMBEDDED.test(about);
+  ok(refused('ESP32-based humidity monitor for a yarn shelf'), 'the measured request is refused');
+  ok(refused('an arduino sketch for a plant sensor'), '  → and an Arduino sketch');
+  ok(!refused('a flutter app that talks to an ESP32 helmet over BLE') && !refused('a node server for my arduino weather station'),
+    'an app that merely TALKS to a board is still scaffolded');
+  ok(/const embedded = APP_PLATFORM\.test\(about\) \? null : EMBEDDED\.exec\(about\);/.test(src) && src.indexOf('const embedded') < src.indexOf('detectProject(dir, about)'),
+    'the check runs before detection and before an explicit `type` is honoured');
+  const desc = readFileSync(join(REPO, 'prompts/tools/scaffold.txt'), 'utf-8');
+  ok(/firmware, Arduino\/ESP32 sketches/.test(desc), 'the tool description says what it is NOT for');
+}
+
 console.log(fails === 0 ? '\ngate check: ok' : `\ngate check: ${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

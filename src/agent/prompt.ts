@@ -277,7 +277,8 @@ function placeTurnContext(restoredSummary: string | undefined): void {
   turnContextPlaced = true;
   const msg = turnPromptMsg;
   if (!msg || !conversationWindow.includes(msg)) return;
-  const prompt = msg.content.trim();
+  // Without its `[sent …]` stamp (clock.ts) — the spec holds the words, not the stamp.
+  const prompt = msg.content.replace(/^\[sent [^\]\n]*\]\n/, '').trim();
   // The task in the user's own words (goal.ts#getTaskSpec) — never the derived paraphrase, which drops
   // the user's steps. This turn's own message follows the block verbatim, so it is cut from the spec.
   const fullSpec = getTaskSpec();

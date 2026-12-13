@@ -11,7 +11,7 @@ import { log } from '../log.js';
 import { grepRewrite } from '../bash-to-grep.js';
 import { newProjectCommand } from '../new-project-guard.js';
 import { lostNudge, noteCall } from '../lost.js';
-import { deniedWithoutAsking, checkPermission } from '../permissions.js';
+import { deniedCallText, deniedWithoutAsking, checkPermission } from '../permissions.js';
 import { artifactFor, readArtifact } from '../artifacts.js';
 import { getPrompt } from '../prompts.js';
 import { arbiterMode, isSubagent, subagentsAllowed, withheldRedirect } from '../subagents.js';
@@ -340,9 +340,13 @@ export async function admitToolCall(turn: TurnState, c: RoundCtx, tcIdx: number,
     st.interrupted = false;
     setAgentStatus('Explaining...');
     try {
+      // THE FULL CALL, NOT THE 57-CHAR DISPLAY PREVIEW. This is a context-free model call, so the
+      // preview was all it knew: `rm -rf …/sandbox/backup-1 …/backup-2` arrived as `rm -rf …/sandb...`
+      // and came back as "I was deleting the sandbox" — with `rm -rf sandbox` offered as an
+      // alternative, which would have destroyed the originals the backups were copies of.
       const explanation = await llmChat([{
         role: 'user',
-        content: getPrompt('permissionDeniedExplain', { TOOL: name, PARAMS: paramPreview }),
+        content: getPrompt('permissionDeniedExplain', { TOOL: name, PARAMS: deniedCallText(params) }),
       }]);
       if (!st.interrupted) {
         addMessage('assistant', explanation);

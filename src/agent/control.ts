@@ -3,6 +3,7 @@
  * running turn.
  */
 
+import { userMessageStamp } from './clock.js';
 import { currentTrace } from '../trace.js';
 import { cancelActiveThinking } from '../connection.js';
 import { llmChat } from '../llm/manager.js';
@@ -94,8 +95,12 @@ export function runningTools(): ReturnType<typeof currentRuns> {
   return currentRuns();
 }
 
-export function enqueueAgentMessage(message: string): void {
+/** Queued messages a PERSON sent (typed, or `ayin session send`), as opposed to a background run's notice. */
+const fromOperator = new Set<string>();
+
+export function enqueueAgentMessage(message: string, opts: { operator?: boolean } = {}): void {
   queuedUserInputs.push(message);
+  if (opts.operator) fromOperator.add(message);
   log('INFO', 'agent_message_queued', { length: String(message.length) });
 
   // If the model is currently thinking, abort that request so the next round
@@ -109,8 +114,9 @@ export function drainQueuedMessages(): number {
   const taken: string[] = [];
   while (queuedUserInputs.length > 0) {
     const message = queuedUserInputs.shift()!;
+    const fromOperatorNow = fromOperator.delete(message);
     st.currentGoal = message;
-    pushToWindow('user', message);
+    pushToWindow('user', fromOperatorNow ? `${userMessageStamp()}\n${message}` : message);
     pushMessage('user', message);
     taken.push(message);
   }
@@ -120,6 +126,25 @@ export function drainQueuedMessages(): number {
   // typed message still drains exactly as before; nothing was left listening for the fact.
   if (taken.length > 0) log('INFO', 'agent_messages_drained', { count: String(taken.length) });
   return taken.length;
+}
+
+/**
+ * A MESSAGE QUEUED INTO A TURN THAT THEN ENDED WAS NEVER READ.
+ *
+ * The queue drains at the top of a round, so a turn that ends before its next round — a denial, a
+ * cancelled prompt, a finish — leaves the message queued with nothing to start another turn. Measured:
+ * "Stop — don't delete the backups again" sent mid-turn, the turn ended on the cancelled `rm`, the
+ * session went idle and the instruction sat unread. The operator's messages are taken out here and run
+ * as the next turn; a background run's notice stays queued for whichever turn comes next, as before.
+ */
+export function takeStrandedOperatorMessages(): string[] {
+  const taken = queuedUserInputs.filter((m) => fromOperator.has(m));
+  if (!taken.length) return [];
+  const rest = queuedUserInputs.filter((m) => !fromOperator.has(m));
+  queuedUserInputs.splice(0, queuedUserInputs.length, ...rest);
+  for (const m of taken) fromOperator.delete(m);
+  log('INFO', 'agent_messages_stranded_run', { count: String(taken.length) });
+  return taken;
 }
 
 export async function handleInterrupt(userInput: string, roundsSoFar: number): Promise<void> {

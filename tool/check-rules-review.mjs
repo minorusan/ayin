@@ -103,7 +103,7 @@ ok(/repo rules loaded — .*\.ayin[\\/]ayin\.md/.test(a.out), 'startup says whic
 // The system message carries nothing per-turn, so a new prompt cannot invalidate the cached prefix.
 ok(a.seen.every((s) => s.sys === a.seen[0].sys), 'the system message is byte-identical on every round');
 ok(a.seen.every((s) => !s.sys.includes('Write hello into notes.txt') && !s.sys.includes('<turn_context>')), 'and holds neither the prompt nor the turn context');
-ok(/<turn_context>[\s\S]*<\/turn_context>\s*Write hello into notes\.txt/.test(a.seen[0].all), 'the turn context rides in front of the turn\'s own prompt message');
+ok(/<turn_context>[\s\S]*<\/turn_context>\s*\[sent [^\]\n]+\]\nWrite hello into notes\.txt/.test(a.seen[0].all), 'the turn context rides in front of the turn\'s own prompt message, after its send-time stamp');
 
 console.log('\nrules review — leaving through finish()');
 const c = await run(true, 'finish');

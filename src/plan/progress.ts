@@ -36,6 +36,7 @@
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { log } from '../log.js';
+import { isSubagent, subagentsAllowed } from '../subagents.js';
 import { getConfig } from '../prompts.js';
 import { prompts as promptsService, packagePath } from '../prompts-service.js';
 import { buildActionablePlan, type ActionablePlanInput, type PlanPhase, type PlanStep } from './plan.js';
@@ -43,6 +44,26 @@ import { renderVerification, verifySteps, type PhaseVerification } from './verif
 import { readConfirmResult, readConfirmSpec, renderFailure, writeConfirmSpec, type ConfirmResult } from './confirm.js';
 
 const progressPrompts = promptsService.register('plan', packagePath('prompts', 'plan')).bundle;
+
+/**
+ * WHAT TO DO ABOUT A PHASE THAT IS NOT DONE — ONE ANSWER, THE SAME ONE THE EDIT GATE GIVES.
+ *
+ * `planEditRefusal` (agent/admit.ts) refuses the parent's write_file / str_replace while a phase is
+ * open and it can dispatch. Three texts here used to say "fix it" to that same parent. Eval run on a
+ * build-from-spec Flutter task: phase 2's worker ran out of turns with 5 compile errors, the parent read
+ * "Fix what the failing check names", tried str_replace three times, was refused three times, was
+ * declared lost, restarted twice and gave up with the errors still on disk. Whenever the gate would
+ * refuse, the only true instruction is "dispatch it again"; without `subagent` the parent is the worker.
+ */
+function redoPhase(rt: PhaseRuntime): string {
+  // Exactly the gate's condition: a phase without confirm commands is done once worked, and then the
+  // parent's edits are not refused — telling it they are would be the same lie the other way round.
+  const dispatch = subagentsAllowed() && !isSubagent() && unconfirmedPhases().includes(rt);
+  return progressPrompts.get(dispatch ? 'phaseRedispatch' : 'phaseFixYourself', {
+    PHASE: `${rt.phase.id} ${rt.phase.title}`,
+    FILE: rt.file,
+  });
+}
 
 /** One phase as the turn works it: what was planned, where it lives, and what has happened to it. */
 export interface PhaseRuntime {
@@ -132,6 +153,7 @@ export async function notePhaseWorked(planFile: string | undefined, dispatchedAt
             : `a confirm command failed:\n${renderFailure(rt.confirm)}`;
       return [
         `Phase ${rt.phase.id} is NOT done — ${why}`.trim(),
+        redoPhase(rt),
         await replanRemaining(rt),
       ].filter(Boolean).join('\n\n');
     }
@@ -148,10 +170,7 @@ export async function notePhaseWorked(planFile: string | undefined, dispatchedAt
 
   const lines = [renderVerification(verification)];
   if (rt.state === 'failed') {
-    lines.push(
-      `Phase ${rt.phase.id} is NOT done: "${rt.phase.goal.trim()}" is not true yet. Fix what the failing `
-      + 'check names before starting the next phase.',
-    );
+    lines.push(`Phase ${rt.phase.id} is NOT done: "${rt.phase.goal.trim()}" is not true yet.\n${redoPhase(rt)}`);
     lines.push(await replanRemaining(rt));
   }
   return lines.filter(Boolean).join('\n\n');
@@ -173,7 +192,7 @@ async function replanRemaining(failed: PhaseRuntime): Promise<string> {
   if (state.replansSpent >= budget) {
     log('INFO', 'plan_replan_skipped', { reason: 'budget spent', spent: String(state.replansSpent) });
     return `The phases after this one were NOT re-planned — the replan budget (planReplans=${budget}) is spent. `
-      + 'Read them against what just failed before you work them.';
+      + 'Read them against what just failed before they are worked.';
   }
   state.replansSpent++;
 
@@ -287,7 +306,7 @@ export function planProgressBlock(): string {
     ROWS: rows.join('\n'),
     NEXT: next
       ? next.state === 'failed' || next.state === 'stuck'
-        ? `Phase ${next.phase.id} ${next.state === 'stuck' ? 'is STUCK' : 'FAILED its checks'} and is not done. Fix it before anything else.`
+        ? `Phase ${next.phase.id} ${next.state === 'stuck' ? 'is STUCK' : 'FAILED its checks'} and is not done. ${redoPhase(next)}`
         : `Next: phase ${next.phase.id} — ${next.phase.title}. Its plan is ${next.file}.`
       : 'Every phase has been worked and checked.',
   });

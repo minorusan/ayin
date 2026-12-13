@@ -1,0 +1,1 @@
+Read one web page by URL and return its readable text (scripts, styles and navigation stripped). Use it to open a page you found with web_search or were given; prefer it over curl in bash.
