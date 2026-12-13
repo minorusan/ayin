@@ -6,6 +6,7 @@
 import { renderToolResult, activeContextTokens } from '../llm/manager.js';
 import { pushMessage } from '../summary.js';
 import { addMessage, HEADLESS } from '../ui.js';
+import { inTask } from '../modes.js';
 import { log } from '../log.js';
 import { IDLE_CALL, noteCall } from '../lost.js';
 import { looksLikeDeferral } from '../deferral.js';
@@ -30,6 +31,19 @@ import { rulesReviewDue, askRulesReview } from './rules-review.js';
 export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flow> {
   const { userInput, maxRounds, response, parsed } = c;
   const round = turn.round;
+  /**
+   * IN CHAT A REPLY IS THE ANSWER (`modes.ts#inTask`). Every classifier below asks "is this prose a
+   * dodge?" — right for a task, wrong for a conversation, where "yes, reboot" is the whole answer and
+   * pushing it back is what made ayin impossible to talk to. Shown as is; the turn ends.
+   */
+  if (!inTask()) {
+    recordAnswer(response);
+    transcribeAnswer(response);
+    pushToWindow('assistant', response);
+    pushMessage('assistant', response);
+    log('INFO', 'chat_reply', { round: String(round), toolsRun: String(turn.toolsRunThisTurn) });
+    return finalizeAnswer(turn, c);
+  }
   // Did this turn actually DO anything? A turn that ran a tool has produced something the operator
   // did not have; its closing "you should also check X" is a caveat, not a dodge.
   const touchedAnythingThisTurn = (): boolean => turn.toolsRunThisTurn > 0;

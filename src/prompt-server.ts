@@ -32,6 +32,7 @@ import { prompts, writeAtomic } from './prompts-service.js';
 import { handleDiffRequest } from './diff/server.js';
 import { handleSprintRequest } from './sprint/server.js';
 import { agentActivity } from './agent-activity.js';
+import { RemoteError, promptsForSession, remoteSession, replyToPrompt, submitRemote, waitRemote } from './remote.js';
 
 const BASE_PORT = 7773;
 const PORT_TRIES = 12;
@@ -135,9 +136,15 @@ function unpublish(pid: number): void {
  * URL that refuses the connection.
  */
 export function findSessionServer(cwd: string): DaemonRecord | null {
+  return liveSessionServers().find((rec) => rec.cwd === cwd && rec.port > 0) ?? null;
+}
+
+/** Every live session server on this machine (`ayin session list`). Stale records are deleted, as above. */
+export function liveSessionServers(): DaemonRecord[] {
   const dir = join(homedir(), '.ayin-cli');
   let names: string[];
-  try { names = readdirSync(dir); } catch { return null; }
+  try { names = readdirSync(dir); } catch { return []; }
+  const live: DaemonRecord[] = [];
   for (const name of names) {
     if (!/^daemon-\d+\.json$/.test(name)) continue;
     const p = join(dir, name);
@@ -146,9 +153,9 @@ export function findSessionServer(cwd: string): DaemonRecord | null {
     let alive = false;
     try { process.kill(rec.pid, 0); alive = true; } catch { alive = false; }
     if (!alive) { try { rmSync(p, { force: true }); } catch { /* raced another reader */ } continue; }
-    if (rec.cwd === cwd && rec.port > 0) return rec;
+    live.push(rec);
   }
-  return null;
+  return live;
 }
 
 /**
@@ -381,6 +388,15 @@ export function startPromptServer(cwd = process.cwd(), onReady?: ServerReady): v
       return;
     }
 
+    // `ayin session list|send` — a message in as if typed, the session's reply out (remote.ts).
+    if ((req.url ?? '').startsWith('/api/session')) {
+      routeRemote(req, res).catch((e) => {
+        log('WARN', 'remote_route_failed', { error: e instanceof Error ? e.message : String(e) });
+        if (!res.headersSent) { res.writeHead(500); res.end(JSON.stringify({ error: 'remote route failed' })); }
+      });
+      return;
+    }
+
     // The review page and its comments, then the sprint board. Each returns true when it answered.
     void handleDiffRequest(req, res, cwd).then(async (handled) => {
       if (handled) return;
@@ -393,6 +409,81 @@ export function startPromptServer(cwd = process.cwd(), onReady?: ServerReady): v
   });
 
   bind(server, cwd, BASE_PORT, PORT_TRIES, onReady);
+}
+
+/**
+ * LOOPBACK ONLY, unlike everything else on this port. The rest of it serves pages a phone reads; this
+ * hands a running agent with an unsandboxed `bash` a prompt, and returns what the session printed. A
+ * caller on the LAN gets 403 — `ayin session send` runs on the machine the session runs on.
+ */
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+const WAIT_MAX_S = 120;
+
+async function routeRemote(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const reply = (status: number, body: unknown): void => {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(body));
+  };
+  if (!LOOPBACK.has(req.socket.remoteAddress ?? '')) {
+    log('WARN', 'remote_refused', { from: req.socket.remoteAddress ?? '' });
+    reply(403, { error: 'session messages are accepted from this machine only' });
+    return;
+  }
+  const url = new URL(req.url ?? '/', 'http://local');
+  try {
+    if (req.method === 'GET' && url.pathname === '/api/session') {
+      reply(200, remoteSession());
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/session/message') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      let parsed: { sessionId?: unknown; text?: unknown };
+      try { parsed = JSON.parse(body) as typeof parsed; } catch { reply(400, { error: 'body is not JSON: {"sessionId","text"}' }); return; }
+      if (typeof parsed.sessionId !== 'string' || typeof parsed.text !== 'string') {
+        reply(400, { error: 'body needs {"sessionId": string, "text": string}' });
+        return;
+      }
+      const job = submitRemote(parsed.sessionId, parsed.text);
+      log('INFO', 'remote_message', { id: job.id, queued: String(job.queued), chars: String(parsed.text.length) });
+      reply(202, { id: job.id, queued: job.queued });
+      return;
+    }
+    // GetPromptsForSession — every popup the session is waiting on, with its options.
+    if (req.method === 'GET' && url.pathname === '/api/session/prompts') {
+      reply(200, { prompts: promptsForSession(url.searchParams.get('sessionId') ?? '') });
+      return;
+    }
+    // SendPromptReply — answers one, exactly as the keypress would.
+    if (req.method === 'POST' && url.pathname === '/api/session/prompts/reply') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      let parsed: { sessionId?: unknown; promptId?: unknown; replyId?: unknown };
+      try { parsed = JSON.parse(body) as typeof parsed; } catch { reply(400, { error: 'body is not JSON: {"sessionId","promptId","replyId"}' }); return; }
+      if (typeof parsed.sessionId !== 'string' || typeof parsed.promptId !== 'string' || typeof parsed.replyId !== 'string') {
+        reply(400, { error: 'body needs {"sessionId": string, "promptId": string, "replyId": string}' });
+        return;
+      }
+      const done = replyToPrompt(parsed.sessionId, parsed.promptId, parsed.replyId);
+      log('INFO', 'remote_prompt_reply', { prompt: done.promptId, chose: done.chose });
+      reply(200, done);
+      return;
+    }
+    const m = /^\/api\/session\/message\/([\w-]+)$/.exec(url.pathname);
+    if (req.method === 'GET' && m) {
+      const waitS = Number(url.searchParams.get('wait') ?? '0');
+      if (!Number.isFinite(waitS) || waitS < 0 || waitS > WAIT_MAX_S) {
+        reply(400, { error: `wait is seconds, 0..${WAIT_MAX_S}` });
+        return;
+      }
+      reply(200, await waitRemote(m[1], waitS * 1000));
+      return;
+    }
+    reply(404, { error: 'GET /api/session · POST /api/session/message · GET /api/session/message/<id>?wait=<s> · GET /api/session/prompts?sessionId= · POST /api/session/prompts/reply' });
+  } catch (e) {
+    if (e instanceof RemoteError) { reply(e.status, { error: e.message, ...(e.detail ? { detail: e.detail } : {}) }); return; }
+    throw e;
+  }
 }
 
 function routePromptEditor(req: IncomingMessage, res: ServerResponse): void {

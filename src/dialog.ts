@@ -17,6 +17,7 @@ import blessed from 'blessed';
 import { screen, focusInput, blurInput } from './ui.js';
 import { theme } from './ui/theme.js';
 import { renderMarkdownWrapped } from './markdown.js';
+import { registerPrompt } from './remote.js';
 
 export interface DialogOption {
   label: string;
@@ -205,6 +206,7 @@ export function showDialog(
     function cleanup(result: number): void {
       if (resolved) return;
       resolved = true;
+      unregister();
       screen.removeListener('keypress', onKey);
       box.destroy();
       focusInput();
@@ -265,6 +267,13 @@ export function showDialog(
     const openedAt = Date.now();
     const CONFIRM_GRACE_MS = 150;
     guardConfirm = () => Date.now() - openedAt < CONFIRM_GRACE_MS;
+
+    // `ayin session prompts|reply` (remote.ts): the same question, answerable from outside. First answer wins.
+    const unregister = registerPrompt(
+      { question, subtitle: opts.subtitle, target: opts.target, body: opts.body,
+        options: options.map((o) => ({ label: o.label, key: o.key, note: o.note })) },
+      (index) => { cleanup(index); },
+    );
 
     blurInput(); // the popup owns the keyboard while it is up
     render();    // paint FIRST, so the box is on screen before any key can dismiss it

@@ -84,7 +84,7 @@ export const tool: Tool = {
 const STOP = new Set([
   'can', 'you', 'ayin', 'the', 'a', 'an', 'is', 'it', 'do', 'does', 'how', 'what', 'i', 'to', 'my',
   'me', 'and', 'or', 'of', 'in', 'on', 'for', 'with', 'this', 'that', 'be', 'able', 'have', 'has',
-  'use', 'used', 'using', 'there', 'any', 'some', 'get', 'make', 'tell', 'ask', 'please', 'about',
+  'use', 'used', 'using', 'there', 'any', 'some', 'get', 'make', 'tell', 'ask', 'send', 'please', 'about',
 ]);
 
 function terms(text: string): string[] {

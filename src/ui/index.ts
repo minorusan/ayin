@@ -19,6 +19,7 @@
  */
 
 import { livePhase } from '../live-mirror.js';
+import { noteChatLine } from '../remote.js';
 import { HEADLESS, THINKING_MODE } from './headless.js';
 import { screen, render } from './screen.js';
 import { registerStack, relayout } from './layout.js';
@@ -119,6 +120,7 @@ export function addMessage(role: MessageRole, content: string, opts?: { interim?
   // "let me check the mapper first" as the answer to the comment it asked about.
   if (role === 'assistant' && !opts?.interim) _lastAssistant = content;
   if (role === 'assistant') emitAssistant(content, opts?.interim === true);
+  noteChatLine(role, content); // `ayin session send` reads the reply from here (remote.ts)
   chat.add(role, content, opts?.interim === true);
 }
 

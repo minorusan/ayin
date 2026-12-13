@@ -1,0 +1,5 @@
+This turn is a conversation with the operator. Reply in plain first-person prose; a reply without a
+tool call ends the turn and is shown as is. Every tool works here: read, search, edit a file, run a
+command, then say what you did in a sentence or two.
+When the operator wants something built, fixed or changed that takes several steps and must be
+verified, call start_task(goal) first. From then on the turn ends only when you call finish(summary).

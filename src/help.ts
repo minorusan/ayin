@@ -165,6 +165,7 @@ export const HELP: HelpEntry[] = [
     short: 'Heavy log coverage on every feature built while it is on · /logcover off',
     tip: '/logcover makes ayin instrument everything it builds while it is on — useful right before a hard debug.',
   },
+  { name: '/task', kind: 'command', section: 'Modes', short: 'Run one message as a TASK — the guards, verification and finish() report; a turn is otherwise a conversation' },
   { name: '/goal', kind: 'command', section: 'Modes', short: 'Set the session goal, shown above the chat and carried into every turn · /goal clear' },
 
   // ── session ────────────────────────────────────────────────────────────────────
@@ -293,6 +294,10 @@ export const HELP: HelpEntry[] = [
   },
   { name: 'ayin --disallow-subagents', kind: 'cli', section: 'From your shell', short: 'No delegation this session: the `subagent` tool is withheld, so the agent works every phase itself' },
   { name: 'ayin --allow-parallel-subagents', kind: 'cli', section: 'From your shell', short: 'Let several subagents run at once. OFF by default — two agents editing one tree lose each other\'s writes' },
+  {
+    name: 'ayin session', kind: 'cli', section: 'From your shell',
+    short: 'ayin session list · send <id> <message> · prompts · reply · wait — drive a RUNNING TUI session from a shell, answer its prompts',
+  },
   { name: 'ayin kill dog', kind: 'cli', section: 'From your shell', short: 'Disable every hound Stop hook instantly and persistently — `--off` brings it back' },
   { name: 'ayin update', kind: 'cli', section: 'From your shell', short: 'Self-update from the configured registry' },
 ];

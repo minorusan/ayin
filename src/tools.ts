@@ -7,7 +7,7 @@
  */
 
 import { log } from './log.js';
-import { isNaamah } from './modes.js';
+import { isNaamah, inTask } from './modes.js';
 import { arbiterMode, toolWithheld } from './subagents.js';
 import { getConfigString, getPrompt } from './prompts.js';
 import { prompts, packagePath } from './prompts-service.js';
@@ -279,7 +279,11 @@ export function modelTools(): Tool[] {
   // for it, which is how a model invents its own workflow for one. `getAllTools()` still has it, so
   // `/help` and name resolution are unaffected.
   const withoutDesign = isNaamah() ? tools : tools.filter((t) => t.name !== 'naamah');
-  const offered = withoutDesign.filter((t) => !t.slashOnly);
+  // CHAT OR TASK (`modes.ts#inTask`): a conversation is offered the door into a task and not `finish`,
+  // whose description says a reply without a tool call is unfinished work — true in a task, false in chat.
+  // A task is offered `finish` and not the door it already came through.
+  const task = inTask();
+  const offered = withoutDesign.filter((t) => !t.slashOnly && t.name !== (task ? 'start_task' : 'finish'));
   // A tool withheld here is withheld from the catalogue, the native schemas and the unknown-tool hint
   // alike — the same invariant the comment above states, applied to the work set.
   /**
@@ -359,6 +363,7 @@ export function toolsSystemPrompt(): string {
   // enough to tell the model tools exist, none of the duplication.
   if (toolMode() === 'native') {
     return getPrompt('system', {
+      MODE: getPrompt(inTask() ? 'modeTask' : 'modeChat'),
       WORKING_DIR: CWD,
       CONTEXT_TOKENS: String(activeContextTokens() || 16384),
       TOOLS: 'Your tools are declared to the runtime; call them directly.',
@@ -388,6 +393,7 @@ export function toolsSystemPrompt(): string {
   const arbiterNote = arbiterMode() ? `${getPrompt('arbiter', {})}\n\n` : '';
 
   return getPrompt('system', {
+      MODE: getPrompt(inTask() ? 'modeTask' : 'modeChat'),
     WORKING_DIR: CWD,
     CONTEXT_TOKENS: String(activeContextTokens() || 16384),
     TOOLS: `${arbiterNote}${toolDefs}`,

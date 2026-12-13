@@ -24,6 +24,7 @@
  */
 
 import { getConfigIfSet, setConfigValue } from './prompts.js';
+import { HEADLESS } from './ui/headless.js';
 
 /**
  * ON by default: a turn ends with what changed and what to do next, so `/verbose off` opts out.
@@ -87,4 +88,48 @@ export function isLogCoverage(): boolean {
 
 export function setLogCoverage(on: boolean): void {
   setConfigValue('logCoverage', on ? 1 : 0);
+}
+
+/**
+ * CHAT OR TASK — what a turn in the TUI is, and therefore which guards it runs under.
+ *
+ * Every guard in the loop (the finish hold, the verify turn, the narration and deferral nudges, the
+ * unwritten-claim check, the "what changed" footer) was earned by a headless run that ended wrong. Run
+ * on every message they made a conversation impossible: "hey u alive?" came back as a third-person task
+ * report with a git footer, "maybe i should reboot?" as the whole diagnosis restated, and 27 of one
+ * session's replies were pushed back as narration or as a missing tool call. So a TUI turn starts in
+ * CHAT: a reply with no tool call ends the turn and is shown, every tool still works (edit a document,
+ * run a command), and no guard holds it. The model enters TASK itself with `start_task(goal)` when the
+ * operator wants real multi-step work done, or the operator forces it with `/task <message>`; a written
+ * plan is a task too. The task ends with the turn. Headless is always a task — nobody is there to talk.
+ */
+let taskGoal: string | null = null;
+let forceTask = false;
+
+/** True when the guards apply: always headless; in the TUI once this turn became a task. */
+export function inTask(): boolean {
+  return HEADLESS || taskGoal !== null;
+}
+
+/** The goal the model (or the operator) stated when the task began, or null in chat. */
+export function currentTaskGoal(): string | null {
+  return taskGoal;
+}
+
+export function startTask(goal: string): void {
+  taskGoal = goal.trim() || '(no goal stated)';
+}
+
+/** `/task <message>`: the next turn starts as a task, whatever its message looks like. */
+export function forceTaskNextTurn(): void {
+  forceTask = true;
+}
+
+/** At the top of every turn: chat, unless `/task` forced this one. Returns true when it did. */
+export function beginTurnMode(message: string): boolean {
+  taskGoal = null;
+  if (!forceTask) return false;
+  forceTask = false;
+  startTask(message);
+  return true;
 }

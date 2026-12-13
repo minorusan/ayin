@@ -957,6 +957,35 @@ the loop is `src/agent/turn.ts#runAgentTurn`. State shared across the modules is
 of the turn that used to `continue`/`break roundLoop`/`return` inside the loop now returns a `Flow`
 (`'next' | 'continue' | 'break' | 'return'`) and the loop acts on it.
 
+### Chat or task — which turns the guards apply to (`modes.ts#inTask`)
+
+Every guard below was earned by a headless run that ended wrong: the `finish()` contract, the verify
+turn, the narration, deferral, report-promise and announced nudges, the unwritten-claim check, the no-call
+note, and the "files changed / not a git repository" footer. When they ran on every TUI message, ayin
+could not hold a conversation. Measured on one session that restored Wi-Fi: 5 turns, 111 model calls,
+16 narration nudges, 11 discarded replies, and "hey u alive?" answered with a third-person task report and a git
+footer.
+
+So a **TUI turn starts as chat**:
+
+- A reply with no tool call ends the turn. It goes out through `finalizeAnswer` exactly as written, before
+  `handleTextReply` runs a single prose classifier.
+- **Every tool still works**, so a document edit or a quick command is a conversation too.
+- The catalogue offers `start_task` and withholds `finish`. `finish`'s description says a tool-less reply
+  is unfinished work, which is false here.
+- The system prompt's `{{MODE}}` is `modeChat.txt`.
+
+The turn becomes a **task**, where all the guards apply, `finish` is offered, `start_task` is withheld and
+`{{MODE}}` is `modeTask.txt` (the finish contract and the reporting rules), in any of these ways:
+
+- the model calls `start_task(goal)` (`agent/dispatch.ts`, logged `task_started by=model`, shown as `▶ task: …`);
+- the operator types `/task <message>` (`by=operator`);
+- the turn runs a written plan (`by=plan`).
+
+The mode lasts one turn: `beginTurnMode` resets it at the top of every `runAgentTurn`.
+**Headless is always a task**: nobody is there to talk to, and subagents, phase workers and evals all run
+`-p`. Lost-restart in headless re-enters the turn and stays a task for the same reason.
+
 **The end-of-turn timing report** (`timing.ts#formatTurnTimings`) fires only for a turn worth
 asking about (≥10s, a slow operation, or an unmeasured gap). In the TUI it is **one bleached line**
 (`timing 3m 10s · llm 2m 26s · tool 32s · 1 slow — Ctrl+S for the breakdown`); the full table —
@@ -1192,6 +1221,41 @@ off.
 What is not restored: the call ledger, the evidence block and the per-turn counters start empty, and a
 tool that was executing when the process died is not re-run — the model sees the window as of the last
 completed round and decides.
+
+## Driving a running session from outside (`remote.ts`, `session-cli.ts`, `prompt-server.ts`)
+
+Another program can talk to a running TUI session the way the operator does. A test harness, or another
+agent training or mentoring ayin, runs `ayin session list` and then `ayin session send <id> <message>`.
+
+- **One door in.** A message enters through `handleInput`, exactly as if typed. It starts a turn when idle,
+  is queued into the running turn when busy, and runs as a slash command when it is one. `remote.ts` adds
+  no second path to the agent. The screen shows `message from ayin session send:` above it.
+- **What comes back** is every chat line `addMessage` wrote between the post and the end of the job. Each
+  line is clipped to 20k characters, and the log keeps the last 2000 lines. A job typed while idle ends when
+  `handleInput` returns. A job queued into a running turn ends when that turn does (`noteIdle`).
+- **Routes**, on the session's own server (port 7773 and up, recorded in `~/.ayin-cli/daemon-<pid>.json`):
+  - `GET /api/session` returns the session id, busy flag and cwd.
+  - `POST /api/session/message {sessionId, text}` returns 202 `{id, queued}`.
+  - `GET /api/session/message/<id>?wait=<s>` is a long-poll of at most 120 s.
+  The CLI loops 30 s polls and prints progress to stderr, so a turn of any length is followed.
+- **Loopback only.** The rest of this port serves the LAN on purpose (the review page is read on a phone).
+  These routes hand an agent with an unsandboxed `bash` a prompt, so a non-loopback caller gets 403.
+- **The session id must match.** A port freed by an exited session is taken by the next one, and a record's
+  pid can be reused after a reboot. So a POST must name the session it means (409 otherwise), and `list`
+  treats a record whose server reports a different pid as stale.
+- **In memory, by design.** A job belongs to one live process and its turn. A dead session refuses the
+  connection, which tells the caller exactly that.
+- **Prompts are answered by the sender too.** Every popup — permission, plan approval, a picker — is one
+  `dialog.ts#showDialog`, and each registers itself in `remote.ts` for as long as it is open. The first
+  answer wins, whether it is the operator's key or the remote reply, because the dialog resolves once.
+  - GetPromptsForSession: `GET /api/session/prompts?sessionId=` returns its question, target and options.
+    Option ids are the row index, plus `cancel` (Esc).
+  - SendPromptReply: `POST /api/session/prompts/reply {sessionId, promptId, replyId}`. The reply id may also
+    be the option's hotkey.
+  - A chat message posted while a prompt is open is refused with 409. The refusal names the prompt, its
+    options and SendPromptReply: text typed at a popup is not an answer to it.
+  - A long-poll returns as soon as a prompt opens, carrying `prompts`. `send` prints them and exits 3, and
+    `ayin session wait <session> <message-id>` follows the turn again after the reply.
 
 ## sentinaile — a standing instruction, carried out on a schedule
 

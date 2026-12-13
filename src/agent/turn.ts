@@ -36,6 +36,7 @@ import { qaBeginTurn } from '../qa/index.js';
 import { loadTools } from '../tools.js';
 import { clearActivity } from '../activity.js';
 import { planContextBlock, resolvePlanApproval, runPlan, turnRequestKind } from '../plan/index.js';
+import { beginTurnMode, currentTaskGoal, startTask } from '../modes.js';
 import { setLlmPurpose } from '../timing.js';
 import { st, conversationWindow } from './state.js';
 import { installRunTicker, drainQueuedMessages, handleInterrupt } from './control.js';
@@ -87,6 +88,11 @@ async function runTurn(rawInput: string): Promise<void> {
   // question has been asked back and the next message answers it.
   if (gate.stop) return;
   const turn = newTurnState();
+  // CHAT OR TASK (`modes.ts#inTask`): every TUI turn starts as chat unless `/task` forced it.
+  if (beginTurnMode(userInput)) {
+    addMessage('system', `▶ task: ${currentTaskGoal()}`);
+    log('INFO', 'task_started', { round: '0', by: 'operator', goal: userInput.slice(0, 200) });
+  }
   turn.kindGuess = guessTurnKind(userInput);
   log('INFO', 'turn_kind', { triage: turnRequestKind() ?? 'none', guess: turn.kindGuess ?? 'none' });
 
@@ -184,7 +190,14 @@ async function runTurn(rawInput: string): Promise<void> {
    * there is no modal, no second input loop, and nothing to restore if the process dies here.
    */
   if (plan?.kind === 'awaiting') return;
-  if (plan) st.planContext = planContextBlock(plan);
+  if (plan) {
+    st.planContext = planContextBlock(plan);
+    // A written plan is a task: its phases end in confirm commands, review and finish().
+    if (currentTaskGoal() === null) {
+      startTask(userInput);
+      log('INFO', 'task_started', { round: '0', by: 'plan', goal: userInput.slice(0, 200) });
+    }
+  }
 
   // Auto-research grounding (deterministic trigger) — web search BEFORE the base call, pre-prompted.
   await runResearch(userInput);

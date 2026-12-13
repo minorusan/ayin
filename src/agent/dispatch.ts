@@ -8,6 +8,7 @@ import { recordSeen } from '../tools/readGuard.js';
 import { statSync } from 'node:fs';
 import { renderToolCall, renderToolResult, toolMode } from '../llm/manager.js';
 import { getTool } from '../tools.js';
+import { currentTaskGoal, startTask } from '../modes.js';
 import { pushMessage } from '../summary.js';
 import { addMessage, setAgentStatus, setAgentState, HEADLESS, formatToolResultForChat, formatToolCallForChat } from '../ui.js';
 import { log } from '../log.js';
@@ -396,6 +397,12 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
    * prose into a fixed form; the model now hands its summary over as an argument it was going to
    * write anyway, and the harness supplies the facts it already has for nothing.
    */
+  // CHAT BECOMES A TASK (`modes.ts#inTask`): from the next round the guards apply and `finish` is offered.
+  if (name === 'start_task' && !result.startsWith('Error:')) {
+    startTask(String(params.goal ?? ''));
+    addMessage('system', `▶ task: ${currentTaskGoal()}`);
+    log('INFO', 'task_started', { round: String(turn.round), by: 'model', goal: (currentTaskGoal() ?? '').slice(0, 200) });
+  }
   if (name === 'finish' && !result.startsWith('Error:')) {
     /**
      * WHAT IS ON DISK, not what THIS turn changed — the same distinction as `treeChangedFiles`.

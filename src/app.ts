@@ -36,6 +36,9 @@ import { lastTimingReport } from './timing.js';
 import { estimateSessionTokens } from './tokens.js';
 import { loadHistory, pushEntry, forgetEntry } from './history.js';
 import { forcePlanNextTurn, togglePlanSession } from './plan/index.js';
+import { forceTaskNextTurn } from './modes.js';
+import { noteIdle, serveRemoteInput } from './remote.js';
+import { getSessionId } from './session-store.js';
 import { toggleQaSession, forceQaNextTurn } from './qa/index.js';
 import { toggleSkepticSession, forceSkepticNextTurn } from './qa/skeptic.js';
 import { togglePresenterSession, forcePresenterNextTurn } from './presenter/index.js';
@@ -1230,6 +1233,8 @@ async function handleInput(text: string): Promise<void> {
           addMessage('system', `unity test failed: ${e instanceof Error ? e.message : String(e)}`);
         } finally {
           busy = false;
+
+          noteIdle();
           setAgentStatus('');
         }
         return;
@@ -1423,6 +1428,18 @@ async function handleInput(text: string): Promise<void> {
       // the session toggle above — for when you KNOW you want the survey + research + exploration pass
       // right now and don't want to phrase your way past a regex or flip the toggle for good. Falls
       // THROUGH to the agent (no `return`) with the command word stripped.
+      // `/task <message>` — this one message runs as a TASK (`modes.ts#inTask`). Without it a TUI turn is a
+      // conversation, and the model itself enters a task with `start_task` when the work calls for one.
+      case '/task': {
+        const arg = text.slice('/task'.length).trim();
+        if (!arg) {
+          addMessage('system', 'Usage: /task <message> — runs this message as a task: verified, ended by finish()');
+          return;
+        }
+        forceTaskNextTurn();
+        text = arg;
+        break;
+      }
       case '/planthis': {
         const arg = text.slice('/planthis'.length).trim();
         if (!arg) {
@@ -1643,6 +1660,8 @@ async function handleInput(text: string): Promise<void> {
           addMessage('system', `${tool.name} failed: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
           busy = false;
+
+          noteIdle();
           setAgentStatus(''); // in `finally`: a connector that THREW must not leave the terminal thinking
         }
         return;
@@ -1699,12 +1718,18 @@ async function handleInput(text: string): Promise<void> {
   // reward service work" out of the next turn about something else entirely.
   clearPendingCorpus();
   busy = false;
+  noteIdle();
 
   // Refresh token display
   refreshTokens().catch(() => {});
 }
 
 onInput((text: string) => { void handleInput(text); });
+// `ayin session send`: a message from outside goes through the same door as a typed one (remote.ts).
+serveRemoteInput(async (text) => {
+  addMessage('system', 'message from `ayin session send`:');
+  await handleInput(text);
+}, () => busy, getSessionId);
 
 // ── Start ───────────────────────────────────────────────────────────
 
@@ -1757,6 +1782,18 @@ async function main(): Promise<void> {
   if (process.argv[2] === 'testrun') {
     const { runTestrunCli } = await import('./testrun/index.js');
     process.exitCode = await runTestrunCli(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === 'session') {
+    // Talk to a RUNNING session from a shell: list them, or send one a message and print its reply.
+    // See src/session-cli.ts and src/remote.ts.
+    const { runSessionCli } = await import('./session-cli.js');
+    try {
+      process.exitCode = await runSessionCli(process.argv.slice(3));
+    } catch (e) {
+      process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`);
+      process.exitCode = 1;
+    }
     return;
   }
   if (process.argv[2] === 'chore') {

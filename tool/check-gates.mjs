@@ -907,7 +907,8 @@ console.log('\nfinish() is the only exit, and it carries the answer');
     'and pushes NOTHING to the window — a discarded round leaves no trace to negotiate with');
   ok(!/hasFinalMarker|stripFinalMarker|markerWorthEnforcing/.test(agentSrc),
     'and no trace of the marker contract survives in the loop');
-  const sys = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'system.txt'), 'utf-8');
+  // The contract is the TASK mode's (`modes.ts#inTask`); system.txt carries it through {{MODE}}.
+  const sys = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'modeTask.txt'), 'utf-8');
   ok(/A TASK ENDS ONLY WHEN YOU CALL THE finish TOOL/.test(sys) && !/FINISHED REPLIES START WITH/.test(sys)
     && !/finish\(/.test(sys),
     'the system prompt states the finish contract, asks for no dollar sign, and spells no bare finish( call');
@@ -1062,10 +1063,90 @@ console.log('\nnaama: authoring a design as structured facts');
 // "here is my plan for the remaining six types". Measured: a 9-type assembly returned 3 types and a
 // to-do list at round 16 of 1000. The model now declares intent with one character, and the harness
 // CHECKS it — which is what makes this a protocol rather than a request.
+console.log('\nchat or task: a TUI turn is a conversation until it becomes a task');
+{
+  const modes = await import(`file://${join(DIST, 'modes.js')}`);
+  // This gate runs with -p, and headless is always a task; the TUI's rules are read in a child without it.
+  ok(modes.beginTurnMode('hey u alive?') === false && modes.inTask() === true && modes.currentTaskGoal() === null,
+    'headless is ALWAYS a task, with no goal until one is named');
+  const tui = execFileSync(process.execPath, ['--input-type=module', '-e',
+    `const m = await import(${JSON.stringify(`file://${join(DIST, 'modes.js')}`)}); m.beginTurnMode('hi'); const a = m.inTask(); `
+    + `m.startTask('g'); const b = m.inTask(); m.beginTurnMode('next'); console.log(JSON.stringify([a, b, m.inTask()]));`],
+    { encoding: 'utf-8' }).trim();
+  ok(tui === '[false,true,false]', 'in the TUI a turn starts as CHAT — no guard holds a conversation', tui);
+  modes.startTask('add a flag');
+  ok(modes.inTask() && modes.currentTaskGoal() === 'add a flag', 'start_task makes it a TASK, with the goal it named');
+  ok(modes.beginTurnMode('next message') === false && modes.currentTaskGoal() === null, '…for that turn only: the next one is chat again');
+  modes.forceTaskNextTurn();
+  ok(modes.beginTurnMode('do the migration') === true && modes.currentTaskGoal() === 'do the migration',
+    '/task forces the next turn to be a task');
+  modes.beginTurnMode('x');
+  const st = await import(`file://${join(DIST, 'tools', 'defs', 'start_task.js')}`);
+  ok((await st.tool.execute({ goal: ' ' })).startsWith('Error:'), 'start_task without a goal is REFUSED');
+  const reply = readFileSync(join(DIST, '..', 'src', 'agent', 'reply.ts'), 'utf-8');
+  const chatAt = reply.indexOf('if (!inTask()) {');
+  ok(chatAt > 0 && chatAt < reply.indexOf('promisesTheReportItself('),
+    'in chat a prose reply is the answer BEFORE any prose classifier sees it');
+  ok(/return finalizeAnswer\(turn, c\);\s*\}/.test(reply.slice(chatAt, chatAt + 600)), '…and goes out through the ordinary answer path');
+  const reg = readFileSync(join(DIST, '..', 'src', 'tools.ts'), 'utf-8');
+  ok(/task \? 'start_task' : 'finish'/.test(reg), 'chat is offered start_task and not finish; a task the reverse');
+  const chat = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'modeChat.txt'), 'utf-8');
+  ok(/start_task\(goal\)/.test(chat) && !/ENDS ONLY WHEN/.test(chat), 'the chat prompt names the door, not the finish contract');
+  const turnSrc = readFileSync(join(DIST, '..', 'src', 'agent', 'turn.ts'), 'utf-8');
+  ok(/beginTurnMode\(userInput\)/.test(turnSrc) && /by: 'plan'/.test(turnSrc), 'every turn resets the mode, and a written plan is a task');
+}
+
+console.log('\nayin session send: a message from outside goes in as typed and its turn comes back');
+{
+  const r = await import(`file://${join(DIST, 'remote.js')}`);
+  let threw = null;
+  try { r.submitRemote('s1', 'hi'); } catch (e) { threw = e; }
+  ok(threw?.status === 503, 'a process with no TUI takes no messages — it says so instead of dropping them');
+  let busy = false;
+  let release = null;
+  r.serveRemoteInput(async (text) => { r.noteChatLine('user', text); if (!busy) await new Promise((res) => { release = res; }); }, () => busy, () => 's1');
+  try { r.submitRemote('other', 'hi'); } catch (e) { threw = e; }
+  ok(threw?.status === 409, 'a message for another session id is REFUSED — a reused port must not take it');
+  const idle = r.submitRemote('s1', 'what is in notes.md');
+  ok(idle.queued === false && !(await r.waitRemote(idle.id, 0)).done, 'typed while idle, the job runs as long as the turn does');
+  busy = true;
+  const queued = r.submitRemote('s1', 'and the typo?');
+  r.noteChatLine('assistant', 'three items; "egs" should be "eggs"');
+  release();
+  await new Promise((res) => setTimeout(res, 10));
+  const a = await r.waitRemote(idle.id, 0);
+  ok(a.done && a.lines.some((l) => l.role === 'assistant'), 'the idle job ends with its turn and returns what was said since the post');
+  ok(queued.queued && !(await r.waitRemote(queued.id, 0)).done, 'typed while busy, it is queued INTO the turn and not done before it ends');
+  r.noteIdle();
+  const q = await r.waitRemote(queued.id, 0);
+  ok(q.done && q.lines.some((l) => /eggs/.test(l.text)), '…and is answered when that turn ends');
+  // PROMPTS: a popup is answerable from outside, and a chat message is refused while one is open.
+  let answered = null;
+  const close = r.registerPrompt({ question: 'Allow str_replace?', target: 'notes.md', options: [{ label: 'Allow once', key: 'y' }, { label: 'Deny' }] },
+    (i) => { answered = i; close(); });
+  const open = r.promptsForSession('s1');
+  ok(open.length === 1 && open[0].options.map((o) => o.id).join() === '0,1,cancel', 'GetPromptsForSession lists the popup with an id per option, and cancel');
+  const pending = r.submitRemote.bind(null, 's1', 'hello?');
+  let refusal = null;
+  try { pending(); } catch (e) { refusal = e; }
+  ok(refusal?.status === 409 && /SendPromptReply/.test(refusal.message) && refusal.message.includes(open[0].id) && /Allow once/.test(refusal.message),
+    'chat while a prompt is open is REFUSED, naming the prompt, its options and SendPromptReply');
+  let bad = null;
+  try { r.replyToPrompt('s1', open[0].id, '7'); } catch (e) { bad = e; }
+  ok(bad?.status === 400 && answered === null, 'an option the prompt does not have is refused and answers nothing');
+  ok(r.replyToPrompt('s1', open[0].id, 'y').chose === 'Allow once' && answered === 0, 'SendPromptReply answers it — by option id or its hotkey');
+  ok(r.activePrompts().length === 0, '…and the prompt is gone');
+  const dlg = readFileSync(join(DIST, '..', 'src', 'dialog.ts'), 'utf-8');
+  ok(/registerPrompt\(/.test(dlg) && /unregister\(\)/.test(dlg), 'every popup registers itself, and unregisters however it closes');
+  const srv = readFileSync(join(DIST, '..', 'src', 'prompt-server.ts'), 'utf-8');
+  ok(/LOOPBACK\.has\(req\.socket\.remoteAddress/.test(srv), 'the routes answer this machine only — the rest of the port is the LAN\'s');
+}
+
 console.log('\nthe $ marker: a finished reply says so, and the harness verifies it');
 {
   const sys = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'system.txt'), 'utf-8');
-  ok(/^A TASK ENDS ONLY WHEN YOU CALL THE finish TOOL/.test(sys),
+  const taskMode = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'modeTask.txt'), 'utf-8');
+  ok(/^\{\{MODE\}\}/.test(sys) && /^A TASK ENDS ONLY WHEN YOU CALL THE finish TOOL/.test(taskMode),
     'the rule is the FIRST thing in the system prompt — position is load-bearing, the middle gets skimmed');
   const ag = agentSources(REPO);
   // The marker is gone: termination is a finish() call, not a formatting convention the model may ignore.
@@ -2699,7 +2780,7 @@ console.log('\nmarkdown rendering (dialog body / QA cards)');
     // and broke the moment the catalogue gained a second, legitimate filter in front of it (the
     // design tool, withheld unless `/naamah on`). Any receiver satisfies the rule being protected:
     // a slash-only tool is never offered to the model.
-    ok(/\w+\.filter\(\(t\) => !t\.slashOnly\)/.test(reg), '…and it excludes the slash-only ones');
+    ok(/\w+\.filter\(\(t\) => !t\.slashOnly\b/.test(reg), '…and it excludes the slash-only ones');
     ok(/function assertSlashOnlyReachable/.test(reg),
       'slashOnly without a slash command is caught at BOOT — otherwise the tool is reachable by nobody');
 
