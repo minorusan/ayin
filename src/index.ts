@@ -67,7 +67,7 @@ if (NO_OWN_USAGE.has(helpArg ?? '')
 function rejectUnknownFlags(): void {
   const SUBCOMMANDS = new Set([
     'watch', 'unwatch', 'kill', 'indulge', 'launch', 'testrun', 'debug', 'diff', 'sprint', 'update',
-    'explain', 'version', 'help', 'sentinaile-supervisor', 'unity', 'chore', 'trace', 'session',
+    'explain', 'version', 'help', 'sentinaile-supervisor', 'unity', 'chore', 'trace', 'session', 'serve',
   ]);
   const args = process.argv.slice(2);
   if (args.length === 0) return;
@@ -96,6 +96,7 @@ function rejectUnknownFlags(): void {
     '--full', '--debug', '--dangerously-skip-permissions', '--thinking', '--transcribe',
     '--disallow-subagents', '--allow-parallel-subagents', '--postmortem', '--arbiter',
     '-t', '--trace',
+    '--remote',                                         // no screen; driven through `ayin serve`
     '--help', '-h', '--version', '-v',
   ]);
   const TAKES_VALUE = new Set(['-p', '--prompt', '--non-interactive']);

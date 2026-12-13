@@ -7,7 +7,7 @@
 
 import blessed from 'blessed';
 import { navigateUp, navigateDown, resetNavigation } from '../../history.js';
-import { HEADLESS, noopBox } from '../headless.js';
+import { NO_SCREEN, noopBox } from '../headless.js';
 import { screen, render } from '../screen.js';
 import { theme } from '../theme.js';
 import { relayout } from '../layout.js';
@@ -34,7 +34,7 @@ export class InputBar {
   private onChange: (text: string) => void = () => {};
 
   constructor() {
-    this.wrapper = HEADLESS
+    this.wrapper = NO_SCREEN
       ? noopBox
       : blessed.box({
         parent: screen,
@@ -42,14 +42,14 @@ export class InputBar {
         border: { type: 'line' },
         style: { border: { fg: theme.border }, bg: theme.bg },
       });
-    this.box = HEADLESS
+    this.box = NO_SCREEN
       ? noopBox
       : blessed.box({
         parent: this.wrapper,
         top: 0, left: 1, right: 1, height: 1,
         style: { fg: theme.text, bg: theme.bg },
       });
-    if (!HEADLESS) {
+    if (!NO_SCREEN) {
       blessed.text({
         parent: this.wrapper,
         top: 0, left: 0, width: 1, height: 1,
@@ -66,14 +66,14 @@ export class InputBar {
   }
 
   focus(): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     this.active = true;
     screen.program.showCursor();
     this.redraw();
   }
 
   blur(): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     this.active = false;
     screen.program.hideCursor();
     render();
@@ -267,7 +267,7 @@ export class InputBar {
   }
 
   redraw(): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     const width = this.textWidth();
     // A large buffer is SUMMARISED rather than shown. Forty pasted lines pushed the chat off the
     // screen to display text the operator already has in their clipboard — and the input box grew

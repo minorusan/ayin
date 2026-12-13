@@ -9,7 +9,7 @@
 import blessed from 'blessed';
 import { inlineFormat, renderMarkdown, renderMarkdownWrapped } from '../../markdown.js';
 import { wrapPlain } from '../../dialog.js';
-import { HEADLESS, noopBox } from '../headless.js';
+import { NO_SCREEN, noopBox } from '../headless.js';
 import { screen, render } from '../screen.js';
 import { bleachTags, bleached, blend, theme } from '../theme.js';
 import { ThinkingIndicator, type AgentState } from './thinking.js';
@@ -144,7 +144,7 @@ const MAX_CARD_ROWS = 3;
  * it if the shell isn't rewriting the title on every prompt.
  */
 function syncTerminalTitle(): void {
-  if (HEADLESS) return;
+  if (NO_SCREEN) return;
   const goal = getGoal();
   try {
     screen.title = goal ? `ayin · ${goal.length > 60 ? `${goal.slice(0, 59)}…` : goal}` : 'ayin';
@@ -187,7 +187,7 @@ export class ChatLog {
   private stick = true;
 
   constructor() {
-    this.box = HEADLESS
+    this.box = NO_SCREEN
       ? noopBox
       : blessed.box({
         parent: screen,
@@ -288,7 +288,7 @@ export class ChatLog {
   }
 
   add(role: MessageRole, content: string, interim = false): void {
-    if (HEADLESS) {
+    if (NO_SCREEN) {
       // Strip TUI markup here, at the one place headless output is written, rather than asking every
       // call site to know which mode it is in. The widget owns how a message looks; in headless, how
       // it looks is plain text.
@@ -390,12 +390,12 @@ export class ChatLog {
   }
 
   setAgentStatus(text: string): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     this.indicator.setFromText(text);
   }
 
   setAgentState(state: AgentState, label?: string): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     this.indicator.set(state, label);
   }
 
@@ -457,7 +457,7 @@ export class ChatLog {
   }
 
   redraw(): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     const chatHeight = Number(this.box.height ?? 20) - 1;
     const lines: string[] = [];
 

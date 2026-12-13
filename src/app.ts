@@ -23,7 +23,7 @@ import {
   onInput, onGlobalKey, focusInput, blurInput, shutdown, getTokensDisplay,
   showAlert, setStickyAlert, clearStickyAlert, registerCommand, formatShellForChat, clearInput,
   lastAssistantMessage, onAssistantMessage, toggleToolOutputFold,
-  escapeBlessedTags,
+  escapeBlessedTags, stripBlessedTags,
   toolOutputIsProse,
 } from './ui.js';
 import { isTranscribing, startTranscript, stopTranscript, transcriptPath, transcriptSize, flush as flushTranscript } from './transcript.js';
@@ -57,7 +57,7 @@ import { startLlmStatusPoll, findOwnPlace } from './llm-status.js';
 import { startUpdateWatch, checkForUpdate } from './updater.js';
 import { getSessionArtifacts, readArtifact } from './artifacts.js';
 import { renderMarkdown } from './markdown.js';
-import { HEADLESS } from './ui.js';
+import { HEADLESS, NO_SCREEN } from './ui.js';
 import { armPostmortem, markCleanExit } from './postmortem.js';
 import { getRuleSources, legacyRulesPath, loadRules } from './rules.js';
 import { runBang, cancelBang, bangRunning } from './bang.js';
@@ -154,6 +154,12 @@ let summaryOverlay: blessed.Widgets.BoxElement | null = null;
 
 function showSummaryOverlay(): void {
   if (summaryOverlay) return;
+  // No screen (`--remote`): the same text, as a message the remote reader receives.
+  if (NO_SCREEN) {
+    const timing = lastTimingReport();
+    addMessage('system', `${stripBlessedTags(getSummaryText())}\n\n${getTokensDisplay()}${timing ? `\n\n${timing}` : ''}`);
+    return;
+  }
   blurInput();
 
   summaryOverlay = blessed.box({
@@ -203,6 +209,7 @@ function closeSummaryOverlay(): void {
 let docOverlay: blessed.Widgets.BoxElement | null = null;
 
 function showDocOverlay(title: string, body: string): void {
+  if (NO_SCREEN) { addMessage('assistant', `${title}\n\n${body}`); return; }
   if (docOverlay) closeDocOverlay();
   blurInput();
   docOverlay = blessed.box({
@@ -309,7 +316,7 @@ function closeArtifactsOverlay(): void {
 const DOUBLE_ESCAPE_MS = 600;
 let lastIdleEscapeAt = 0;
 
-if (!HEADLESS) {
+if (!NO_SCREEN) {
   onGlobalKey((key) => {
     if (key === 'escape') {
       // Escape has a job before it has this one. Anything it actually DID also resets the
@@ -449,7 +456,7 @@ onConnectionChange((state) => {
 let announcedSwapTo: string | null = null;
 
 function startModelStatusPoll(): void {
-  if (HEADLESS) return;
+  if (NO_SCREEN) return;
   startLlmStatusPoll(({ catalog, gpu, queue, authority }) => {
     const own = findOwnPlace(queue, currentRequestId());
     if (catalog) {
@@ -1647,7 +1654,7 @@ async function handleInput(text: string): Promise<void> {
           if (tool.slash.overlay) {
             // In the chat too, so the transcript still shows what was asked and how big the answer was —
             // an overlay that closes must not take the only record of it with it.
-            addMessage('assistant', `${tool.name}: ${out.split('\n').length} lines — shown in the overlay, Esc to close.`);
+            if (!NO_SCREEN) addMessage('assistant', `${tool.name}: ${out.split('\n').length} lines — shown in the overlay, Esc to close.`);
             showDocOverlay(`${tool.name} ${arg}`, out);
           } else {
             addMessage('assistant', out);
@@ -1788,6 +1795,12 @@ async function main(): Promise<void> {
   if (process.argv[2] === 'testrun') {
     const { runTestrunCli } = await import('./testrun/index.js');
     process.exitCode = await runTestrunCli(process.argv.slice(3));
+    return;
+  }
+  if (process.argv[2] === 'serve') {
+    // The LAN daemon that starts `--remote` sessions for a phone and forwards to them. See src/serve.ts.
+    const { runServe } = await import('./serve.js');
+    process.exitCode = await runServe(process.argv.slice(3), getVersion());
     return;
   }
   if (process.argv[2] === 'session') {
@@ -2140,8 +2153,17 @@ async function runInteractive(): Promise<void> {
 
   // Release a booked model (/model qwen) if we're killed — /quit already does this; a hard kill
   // otherwise leaves the grant to TTL-expire on the backend.
-  process.on('SIGTERM', () => { void releaseModelHold(); });
-  process.on('SIGINT', () => { void releaseModelHold(); });
+  // A listener replaces Node's default exit. The TUI quits through its keys; a `--remote` session has no
+  // keys, and SIGTERM is how `ayin serve` ends one — so there it is `/quit`.
+  const onSignal = (): void => {
+    void releaseModelHold().finally(async () => {
+      if (!NO_SCREEN) return;
+      await disconnect().catch(() => {});
+      shutdown();
+    });
+  };
+  process.on('SIGTERM', onSignal);
+  process.on('SIGINT', onSignal);
 
   focusInput();
   screen.render();

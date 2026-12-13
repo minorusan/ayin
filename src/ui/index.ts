@@ -20,7 +20,7 @@
 
 import { livePhase } from '../live-mirror.js';
 import { noteChatLine } from '../remote.js';
-import { HEADLESS, THINKING_MODE } from './headless.js';
+import { HEADLESS, NO_SCREEN, REMOTE, THINKING_MODE } from './headless.js';
 import { screen, render } from './screen.js';
 import { registerStack, relayout } from './layout.js';
 import { installKeyRouter, type GlobalKeyHandler } from './keys.js';
@@ -32,7 +32,7 @@ import { AlertRow, type Alert, type AlertLevel } from './widgets/alert.js';
 import type { AgentState } from './widgets/thinking.js';
 import { noteAgentState } from '../agent-activity.js';
 
-export { HEADLESS, THINKING_MODE, screen, registerCommand, formatToolResultForChat, formatToolCallForChat, formatGateCardForChat, formatShellForChat, escapeBlessedTags, stripBlessedTags, toItalic, toolOutputIsProse };
+export { HEADLESS, NO_SCREEN, REMOTE, THINKING_MODE, screen, registerCommand, formatToolResultForChat, formatToolCallForChat, formatGateCardForChat, formatShellForChat, escapeBlessedTags, stripBlessedTags, toItalic, toolOutputIsProse };
 export type { SlashCommand, StatusState, AgentState, MessageRole, Alert, AlertLevel };
 
 // ── construct widgets (order matters only for z-stacking of overlays) ─
@@ -120,7 +120,8 @@ export function addMessage(role: MessageRole, content: string, opts?: { interim?
   // "let me check the mapper first" as the answer to the comment it asked about.
   if (role === 'assistant' && !opts?.interim) _lastAssistant = content;
   if (role === 'assistant') emitAssistant(content, opts?.interim === true);
-  noteChatLine(role, content); // `ayin session send` reads the reply from here (remote.ts)
+  // Plain text: a remote reader (`ayin session send`, a phone) has no terminal to paint the markup.
+  noteChatLine(role, stripBlessedTags(content)); // `ayin session send` reads the reply from here (remote.ts)
   chat.add(role, content, opts?.interim === true);
 }
 
@@ -160,7 +161,7 @@ export function updateLastAssistant(content: string): void {
  * no card to update, and a progress line there would interleave with the output a script is parsing.
  */
 export function updateToolProgress(content: string): void {
-  if (HEADLESS) return;
+  if (NO_SCREEN) return;
   if (!chat.updateLastTool(content)) chat.add('tool', content);
   render();
 }
@@ -174,7 +175,7 @@ export function updateToolProgress(content: string): void {
  */
 export function toggleToolOutputFold(): boolean {
   const on = toggleToolFold();
-  if (!HEADLESS) { chat.redraw(); render(); }
+  if (!NO_SCREEN) { chat.redraw(); render(); }
   return on;
 }
 
@@ -239,7 +240,7 @@ export function blurInput(): void {
 }
 
 export function shutdown(): void {
-  if (HEADLESS) { process.exit(0); return; }
+  if (NO_SCREEN) { process.exit(0); return; }
   chat.destroy();
   screen.destroy();
   process.exit(0);
@@ -254,7 +255,7 @@ installKeyRouter({
   shutdown,
 });
 
-if (!HEADLESS) {
+if (!NO_SCREEN) {
   screen.on('resize', () => {
     chat.redraw();
     status.redraw();

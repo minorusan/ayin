@@ -16,7 +16,7 @@
  */
 
 import blessed from 'blessed';
-import { HEADLESS, noopBox } from '../headless.js';
+import { NO_SCREEN, noopBox } from '../headless.js';
 import { screen, render } from '../screen.js';
 import { theme } from '../theme.js';
 import { onTick } from '../ticker.js';
@@ -93,7 +93,7 @@ export class StatusBar {
   };
 
   constructor() {
-    this.box = HEADLESS
+    this.box = NO_SCREEN
       ? noopBox
       : blessed.box({
         parent: screen,
@@ -109,7 +109,7 @@ export class StatusBar {
   private blipTimer: ReturnType<typeof setTimeout> | null = null;
 
   set(partial: Partial<StatusState>): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     Object.assign(this.state, partial);
 
     // Animate only while an LLM phase is moving; the ticker stops itself when nothing is —
@@ -158,7 +158,7 @@ export class StatusBar {
   }
 
   redraw(): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     const parts: string[] = [];
 
     if (this.state.connection === 'connected') parts.push(`{${theme.ok}-fg}●{/} connected`);

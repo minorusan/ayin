@@ -16,7 +16,7 @@
  */
 
 import blessed from 'blessed';
-import { HEADLESS, noopScreen } from './headless.js';
+import { NO_SCREEN, noopScreen } from './headless.js';
 import { installWidthPatch } from './width.js';
 
 /**
@@ -48,10 +48,10 @@ function colorDepth(reported: number): number {
   return capable ? Math.max(reported, 256) : reported;
 }
 
-export const screen: blessed.Widgets.Screen = HEADLESS
+export const screen: blessed.Widgets.Screen = NO_SCREEN
   ? noopScreen
   : blessed.screen({ smartCSR: true, title: 'ayin', fullUnicode: true });
-if (!HEADLESS) {
+if (!NO_SCREEN) {
   const tput = (screen as unknown as { tput: { colors: number } }).tput;
   tput.colors = colorDepth(tput.colors);
 }
@@ -68,7 +68,7 @@ if (!HEADLESS) {
  * paste is not a program anyone wants to configure, and the markers are stripped defensively at the
  * input either way, so the worst case of a terminal that ignores this is no change at all.
  */
-if (!HEADLESS) {
+if (!NO_SCREEN) {
   try {
     process.stdout.write('\x1b[?2004h');
     const off = (): void => { try { process.stdout.write('\x1b[?2004l'); } catch { /* terminal gone */ } };

@@ -13,7 +13,7 @@
  */
 
 import type blessed from 'blessed';
-import { HEADLESS } from './headless.js';
+import { NO_SCREEN } from './headless.js';
 import { screen } from './screen.js';
 import { getConfigString } from '../prompts.js';
 import type { ChatLog } from './widgets/chat.js';
@@ -27,7 +27,7 @@ export function installKeyRouter(opts: {
   getGlobalHandler: () => GlobalKeyHandler | null;
   shutdown: () => void;
 }): void {
-  if (HEADLESS) return;
+  if (NO_SCREEN) return;
 
   const wheel = installWheelAsArrows();
 

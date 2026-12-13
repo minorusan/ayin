@@ -5,7 +5,7 @@
  */
 
 import blessed from 'blessed';
-import { HEADLESS, noopBox } from '../headless.js';
+import { NO_SCREEN, noopBox } from '../headless.js';
 import { screen } from '../screen.js';
 import { theme } from '../theme.js';
 import { relayout } from '../layout.js';
@@ -31,7 +31,7 @@ export class CmdHints {
   private visible = false;
 
   constructor() {
-    this.box = HEADLESS
+    this.box = NO_SCREEN
       ? noopBox
       : blessed.box({
         parent: screen,
@@ -64,7 +64,7 @@ export class CmdHints {
 
   /** Show hints matching the typed prefix; hides itself when nothing matches. */
   update(input: string): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     if (!input.startsWith('/')) { this.hide(); return; }
 
     const matching = this.matches(input);
@@ -78,7 +78,7 @@ export class CmdHints {
   }
 
   hide(): void {
-    if (HEADLESS || !this.visible) return;
+    if (NO_SCREEN || !this.visible) return;
     this.box.height = 0;
     this.box.setContent('');
     this.visible = false;

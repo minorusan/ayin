@@ -298,6 +298,11 @@ export const HELP: HelpEntry[] = [
     name: 'ayin session', kind: 'cli', section: 'From your shell',
     short: 'ayin session list · send <id> <message> · prompts · reply · wait — drive a RUNNING TUI session from a shell, answer its prompts',
   },
+  {
+    name: 'ayin serve', kind: 'cli', section: 'From your shell',
+    short: 'ayin serve [install] — the network daemon a phone app talks to: starts --remote sessions, sets their model, carries messages and prompt replies. Token in ~/.ayin-cli/serve.env',
+  },
+  { name: 'ayin --remote', kind: 'cli', section: 'From your shell', short: 'A session with no screen, driven only through its session routes — what `ayin serve` starts' },
   { name: 'ayin kill dog', kind: 'cli', section: 'From your shell', short: 'Disable every hound Stop hook instantly and persistently — `--off` brings it back' },
   { name: 'ayin update', kind: 'cli', section: 'From your shell', short: 'Self-update from the configured registry' },
 ];

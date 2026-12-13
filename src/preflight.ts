@@ -46,6 +46,9 @@ const NO_MODEL_NEEDED = new Set([
   // and refusing to show the operator their tickets because an endpoint is away would be the gate doing
   // harm — the one moment you want the board is often the moment the machine is otherwise broken.
   'sprint',
+  // `serve` starts sessions; each `--remote` session runs this gate itself. A daemon that refused to
+  // boot while the endpoint was away would leave the phone nothing to report that to.
+  'serve',
   // `debug` copies files that already exist — it must work when nothing else does.
   'debug',
   // `session` talks to sessions that are already running over loopback HTTP; the model is theirs.

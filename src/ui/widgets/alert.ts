@@ -21,7 +21,7 @@
  */
 
 import blessed from 'blessed';
-import { HEADLESS, noopBox } from '../headless.js';
+import { NO_SCREEN, noopBox } from '../headless.js';
 import { screen, render } from '../screen.js';
 import { theme } from '../theme.js';
 import { relayout } from '../layout.js';
@@ -46,7 +46,7 @@ export class AlertRow {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
-    this.box = HEADLESS
+    this.box = NO_SCREEN
       ? noopBox
       : blessed.box({
         parent: screen,
@@ -62,7 +62,7 @@ export class AlertRow {
   }
 
   setBottom(row: number): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     this.box.bottom = row;
     this.box.height = this.getHeight();
   }
@@ -98,7 +98,7 @@ export class AlertRow {
   }
 
   private paint(): void {
-    if (HEADLESS) return;
+    if (NO_SCREEN) return;
     const a = this.current();
     const wasVisible = this.box.height !== 0;
     if (!a) {

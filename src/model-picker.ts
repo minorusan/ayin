@@ -31,7 +31,7 @@
  * TECH DEBT — see docs/TechDebt.md "model picker & GPU status".
  */
 
-import { addMessage, setAgentStatus } from './ui.js';
+import { addMessage, setAgentStatus, REMOTE } from './ui.js';
 import { showDialog, type DialogOption } from './dialog.js';
 import { setConfigValue } from './prompts.js';
 import { llmProvider, llmProviderName, setProviderOverride, providerOverrideName, resetProviderResolution } from './llm/select.js';
@@ -271,6 +271,11 @@ export async function openModelPicker(): Promise<void> {
  * worse failure than refusing the switch, because the operator has already moved on by the time it
  * surfaces — and it is billed per token, so the refusal costs them nothing to discover.
  */
+/**
+ * A `--remote` session (started by `ayin serve`) keeps its provider and model to ITSELF: nothing below is
+ * written to config there. A phone choosing a model for one session must not change what every later ayin
+ * on that machine runs on, and the daemon re-applies the choice when it restarts the session.
+ */
 async function handleProviderChoice(want: string): Promise<boolean> {
   /**
    * EVERY OTHER OPENAI-COMPATIBLE VENDOR, through the branch OpenAI already proved.
@@ -295,10 +300,10 @@ async function handleProviderChoice(want: string): Promise<boolean> {
       addMessage('system', `${alt.label} is unreachable or rejected the key — staying on the local provider. Re-check with /${alt.id}.`);
       return true;
     }
-    setConfigValue('llmProvider', alt.id);
+    if (!REMOTE) setConfigValue('llmProvider', alt.id);
     resetModelResolution();
     await refreshActiveModel();
-    addMessage('system', `Now on ${alt.label} (${status.model || alt.defaultModel}) — billed per token, for this and every later run. /model local to go back.`);
+    addMessage('system', `Now on ${alt.label} (${status.model || alt.defaultModel}) — billed per token, ${REMOTE ? 'for this session' : 'for this and every later run'}. /model local to go back.`);
     return true;
   }
 
@@ -319,10 +324,10 @@ async function handleProviderChoice(want: string): Promise<boolean> {
     // as long as this process — and `ayin indulge`, `ayin explain`, `ayin watch` and the next TUI
     // are all different processes. The operator picks a provider once; every later invocation has to
     // honour that without being told again on the command line.
-    setConfigValue('llmProvider', 'openai');
+    if (!REMOTE) setConfigValue('llmProvider', 'openai');
     resetModelResolution(); // a new provider serves a different model — never inherit the old id
     await refreshActiveModel();
-    addMessage('system', `Now on OpenAI (${status.model || openAiModel()}) — billed per token, for this and every later run. /model local to go back.`);
+    addMessage('system', `Now on OpenAI (${status.model || openAiModel()}) — billed per token, ${REMOTE ? 'for this session' : 'for this and every later run'}. /model local to go back.`);
     return true;
   }
 
@@ -348,7 +353,7 @@ async function handleProviderChoice(want: string): Promise<boolean> {
     setProviderOverride(null);
     // Persisted too, symmetrically: a choice that only one direction remembers is worse than one
     // neither remembers, because "go back to local" would silently last one process.
-    setConfigValue('llmProvider', '');
+    if (!REMOTE) setConfigValue('llmProvider', '');
     resetProviderResolution(); // config may have changed; re-decide instead of reusing the boot answer
     resetModelResolution(); // …and the model id with it, or the old provider's dialect survives the switch
     const after = (await llmProvider()).name;
@@ -565,7 +570,7 @@ export async function showIndulgePicker(): Promise<void> {
 async function applyOpenAiModel(id: string): Promise<void> {
   const wanted = id.trim();
   if (!setOpenAiModel(wanted)) return;
-  writeOpenAiModel(wanted);
+  if (!REMOTE) writeOpenAiModel(wanted);
   resetModelResolution();
   await refreshActiveModel().catch(() => {});
   addMessage('system', `OpenAI model: ${wanted} — this agent only. `
@@ -629,12 +634,18 @@ export async function showVendorModelPicker(vendorId: string): Promise<void> {
     addMessage('system', `Already on ${chosen} — nothing changed.`);
     return;
   }
-  if (!setVendorModel(v.id, chosen)) return;
-  writeVendorModel(v.id, v.label, v.envKey, v.envModel, chosen);
+  await applyVendorModel(v.id, chosen);
+}
+
+/** Pin `id` on a non-OpenAI vendor: the picker's Enter, and the typed `/model <vendor> <id>`. */
+async function applyVendorModel(vendorId: string, id: string): Promise<void> {
+  const v = vendor(vendorId);
+  if (!v || !setVendorModel(v.id, id)) return;
+  if (!REMOTE) writeVendorModel(v.id, v.label, v.envKey, v.envModel, id);
   resetModelResolution();
   await refreshActiveModel().catch(() => {});
-  addMessage('system', `${v.label} model: ${chosen} — this agent only.`);
-  log('INFO', 'vendor_model_chosen', { vendor: v.id, model: chosen });
+  addMessage('system', `${v.label} model: ${id} — this agent only.`);
+  log('INFO', 'vendor_model_chosen', { vendor: v.id, model: id });
 }
 
 export async function showOpenAiModelPicker(): Promise<void> {
@@ -708,7 +719,13 @@ export async function handleModelCommand(arg: string): Promise<void> {
     return;
   }
 
-  if (await handleProviderChoice(want)) return;
+  if (await handleProviderChoice(want)) {
+    // `/model openrouter <id>` names the model too. Pinned only once the switch actually landed on that
+    // vendor — it already said why if it refused (no key, unreachable).
+    const alt = vendor(want);
+    if (rest && alt && (await llmProvider()).name === alt.id) await applyVendorModel(alt.id, rest);
+    return;
+  }
 
   if (!setAdapter(want)) {
     addMessage('system',
@@ -887,7 +904,7 @@ export async function showBackgroundModelPicker(): Promise<void> {
 }
 
 /** The chat-capable ids this key can actually reach. Empty when the call fails — never a guess. */
-async function openAiChatModels(): Promise<string[]> {
+export async function openAiChatModels(): Promise<string[]> {
   try {
     const { createOpenAiProvider } = await import('./llm/providers/openai.js');
     const catalog = await createOpenAiProvider().models?.();

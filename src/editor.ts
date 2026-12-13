@@ -20,7 +20,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { HEADLESS } from './ui/headless.js';
+import { HEADLESS, NO_SCREEN } from './ui/headless.js';
 import { isPresenterSessionEnabled, isPresenterForcePending } from './presenter/index.js';
 
 export type OpenMode = 'present' | 'always' | 'never';
@@ -34,7 +34,7 @@ export function openMode(): OpenMode {
 
 /** Why an editor did or did not appear — callers report this instead of guessing. */
 export function openPolicy(): { allowed: boolean; why: string } {
-  if (HEADLESS) return { allowed: false, why: 'headless' };
+  if (NO_SCREEN) return { allowed: false, why: HEADLESS ? 'headless' : 'remote session — nobody at this screen' };
   const mode = openMode();
   if (mode === 'never') return { allowed: false, why: 'opening disabled' };
   if (mode === 'always') return { allowed: true, why: 'AYIN_EDITOR_OPEN=always' };
@@ -68,7 +68,7 @@ export async function openInEditor(
   const targets = (Array.isArray(target) ? target : [target]).filter(Boolean);
   if (!targets.length) return false;
   if (!opts.force && !openPolicy().allowed) return false;
-  if (opts.force && HEADLESS) return false;
+  if (opts.force && NO_SCREEN) return false;
   for (const bin of ['code', 'code-insiders', 'codium']) {
     const probe = await run(bin, ['--version'], 8_000);
     if (probe.code === 0) {

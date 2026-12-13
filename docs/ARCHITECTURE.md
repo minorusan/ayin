@@ -1265,6 +1265,71 @@ agent training or mentoring ayin, runs `ayin session list` and then `ayin sessio
     `ayin session wait <session> <message-id>` follows the turn again after the reply; with no id it follows
     the newest message (`lastMessageId` in `GET /api/session`), so a lost id is not a lost turn.
 
+## A session with no screen, and the daemon that starts them (`--remote`, `serve.ts`)
+
+`ayin --remote` is an interactive session that paints nothing. `ui/headless.ts` splits two questions that
+`HEADLESS` used to answer together: **is there a screen** (`NO_SCREEN = HEADLESS || REMOTE`, read by every
+widget, the key router, the overlays and the status poll) and **is this one unattended task** (`HEADLESS`,
+read by permissions, task mode and the agent). A remote session is attended, so it keeps the interactive
+behaviour: chat and task turns, slash commands, popups. Only the painting goes.
+
+- **A popup is its remote prompt.** With no screen, `showDialog` builds no box. It registers the prompt
+  (`remote.ts#registerPrompt`) and resolves on SendPromptReply alone.
+- **Overlays arrive as chat lines.** `/summary` and a slash tool's page (`showDocOverlay`) become messages,
+  which is what a remote reader receives.
+- **Chat lines reach the remote log as plain text.** `addMessage` strips the blessed markup before
+  `noteChatLine`. A reader with no terminal cannot paint it.
+- **SIGTERM ends it.** The interactive SIGTERM/SIGINT listener (release the model hold) replaces Node's
+  default exit. The TUI quits through its keys, but a remote session has none, so there it then
+  disconnects and exits.
+- **The model choice stays in the session.** In a remote session `/model <provider> [id]` writes no config:
+  neither `llmProvider` nor the vendor's model file. One session's choice must not become every later
+  ayin's default on that machine. `/model <vendor> <id>` now pins the id for every vendor. Before, only
+  `openai` did, and the others dropped it.
+
+`ayin serve` (`serve.ts`) is one daemon per machine, bound on every interface (`AYIN_SERVE_PORT`, 7780).
+It is the only door the network gets to a session's loopback-only routes: it checks a bearer token
+(`AYIN_SERVE_TOKEN` in `~/.ayin-cli/serve.env`, generated on first start), then forwards over loopback.
+It adds no path into the agent. A model change is the typed `/model`, a message goes through
+`handleInput`, and a popup is answered with SendPromptReply. Routes are in `help/cli/serve.md`.
+
+- **Starting one.** `POST /sessions {provider, model, cwd?}` spawns `--remote` in `cwd` (default
+  `AYIN_SERVE_CWD`) and waits until the child's server reports a session id. It then types
+  `/model <provider> <model>` and answers 201. The child's port comes from the `daemon-<pid>.json` record
+  its server publishes. A record whose server reports another pid is not that child.
+- **Surviving the power cut.** Every session is a record in `~/.ayin-cli/serve/sessions.json`, written
+  with temp + fsync + rename. A file that cannot be read anyway is moved aside to `.corrupt-<ms>`, and the
+  daemon starts empty and says why on `/health` and `GET /sessions`. Exiting instead would crash-loop under
+  the boot unit and serve nothing. One daemon per state file: `serve/daemon.pid` refuses a second, which
+  would start every dead session twice. The port is bound BEFORE the first supervise pass, so `/health`
+  answers while sessions come back. Children are detached (`KillMode=process` in the systemd unit), so a daemon restart
+  does not end them. After boot and every 15 s, one pass at a time and one session at a time, a live child
+  is adopted. A child left `starting` by a daemon that died mid-start is finished (model, resume). A child
+  that is alive but has not answered for 8 passes (~2 min) is stopped (SIGTERM, then SIGKILL) and only
+  then replaced: a replacement never runs beside it. A dead one is spawned again in the
+  same directory, gets its model typed again, and gets `/resume <ayin session id>` when that session has a
+  record on disk (one that never ran a turn has none). Three deaths within a minute of starting mark the
+  session `failed` with its log tail. Restarting a session that cannot start would only spin.
+- **Ending one.** `DELETE` removes the record first, so the supervisor does not bring it back. Then it types
+  `/quit`, which releases the model hold and removes the session's server record. On Windows a signal runs
+  no handler at all. A child still alive 5 s later gets SIGTERM, then SIGKILL.
+- **The door.** Every route but `/health` needs the token. Ten wrong tokens from one address within a
+  minute get 429 for the rest of that minute. The transport is plain HTTP, and the token is equivalent to a
+  shell on the machine: this is for a network you trust. A remote session never opens an editor on the
+  host (`editor.ts#openPolicy`), because nobody is at that screen.
+- **Models.** `GET /models` lists the local endpoint and each vendor, with whether a key is configured.
+  `GET /models/<provider>` lists a vendor's catalogue (OpenAI ranked by `rankForAgentic`). Local lists
+  nothing, because the endpoint decides what it serves.
+- **Boot.** `ayin serve install` writes a systemd user unit (Linux), a launchd agent (macOS) or a hidden
+  Startup-folder launcher (Windows). Each runs this node and this entry point with the installing
+  shell's PATH, because a session's `bash` needs the operator's tools. Windows Startup has no
+  supervisor: a daemon that dies there stays dead until the next logon.
+
+Verified by driving it: a session on the local endpoint ran a turn. Its write_file permission popup
+reached the long-poll and was approved by POST, and the file was written. The daemon was SIGKILLed and
+its session adopted. The session was SIGKILLed, restarted within 15 s, and resumed its two turns.
+`DELETE` ended a session on SIGTERM.
+
 ## sentinaile — a standing instruction, carried out on a schedule
 
     /sentinaile check the CI and tell me if anything broke, every 10 minutes

@@ -18,6 +18,7 @@ import { screen, focusInput, blurInput } from './ui.js';
 import { theme } from './ui/theme.js';
 import { renderMarkdownWrapped } from './markdown.js';
 import { registerPrompt } from './remote.js';
+import { NO_SCREEN } from './ui/headless.js';
 
 export interface DialogOption {
   label: string;
@@ -93,6 +94,16 @@ export function showDialog(
   options: DialogOption[],
   opts: DialogOpts = {},
 ): Promise<number> {
+  // No screen (`--remote`): the popup IS its remote prompt. It waits for SendPromptReply and nothing else.
+  if (NO_SCREEN) {
+    return new Promise((resolve) => {
+      const unregister = registerPrompt(
+        { question, subtitle: opts.subtitle, target: opts.target, body: opts.body,
+          options: options.map((o) => ({ label: o.label, key: o.key, note: o.note })) },
+        (index) => { unregister(); resolve(index); },
+      );
+    });
+  }
   return new Promise((resolve) => {
     let selected = Math.min(Math.max(opts.selected ?? 0, 0), Math.max(options.length - 1, 0));
     let top = Math.max(0, Math.min(selected - Math.floor(MAX_ROWS / 2), options.length - MAX_ROWS));
