@@ -1684,19 +1684,20 @@ async function handleInput(text: string): Promise<void> {
   // Run agent loop
   busy = true;
   try {
-    // First real prompt of the session auto-determines the goal — one LLM call that distills
-    // the user's direction into a stable one-liner (the anti-wander anchor). Derived before the
-    // loop so it's in the agent's context from round 1. Overridable any time with /goal.
+    // EVERY prompt refreshes the goal — one LLM call keeping a one-line recap of the direction.
+    // Derived only while empty, it froze on prompt 1: "kill the server on :5000" stayed the label of a
+    // later "build a landing page" session (d28d4a94, 2026-10-02). A goal set with /goal is never
+    // re-derived (goal.ts). Overridable any time with /goal.
     // Bounded wait: llmCall's own ceiling is 10 min, so we cap the pre-loop block; if the
     // derivation is slow it keeps running in the background and lands on a later round + the
     // cursive line updates itself via the goal subscription.
     recordRequest(text);
-    if (!getGoal()) {
+    {
       setAgentStatus('Determining goal...');
       // THREE SECONDS, NOT TWELVE. The goal is one short line and the derivation keeps running in the
       // background either way, landing on a later round — so the only thing a long block buys is
-      // having it in round 1 instead of round 2. Twelve seconds of a dead terminal, on the FIRST
-      // prompt of every session, before any work starts, is not worth that. When the endpoint is that
+      // having it in round 1 instead of round 2. Twelve seconds of a dead terminal, on every prompt,
+      // before any work starts, is not worth that. When the endpoint is that
       // slow, waiting longer helps nobody: it is exactly when the operator most needs to see motion.
       await Promise.race([refreshGoal(text), new Promise(r => setTimeout(r, 3_000))]);
     }

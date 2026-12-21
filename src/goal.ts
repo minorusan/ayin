@@ -2,8 +2,8 @@
  * Session goal — the one-line, auto-determined DIRECTION the user wants this session: a recap
  * the agent keeps in view so it doesn't wander off into tangents.
  *
- * It is LLM-distilled (`refreshGoal`) from the user's message — not the verbatim text — then
- * stays stable across the back-and-forth (that stability is the anti-wander anchor). Shown in
+ * It is LLM-distilled (`refreshGoal`) from EACH user message — not the verbatim text — and stays
+ * unchanged when a message doesn't move the direction (the goal prompt returns it as is). Shown in
  * the chat's blank area in cursive, injected into the agent's context each round, and
  * overridable any time with `/goal <text>`. Pure in-memory session state; cleared on /resume.
  *
@@ -87,7 +87,8 @@ export function onGoalChange(fn: () => void): () => void {
  * result) the existing goal is kept. Concurrency-guarded so overlapping turns don't stack calls.
  */
 export async function refreshGoal(userMessage: string): Promise<void> {
-  if (deriving || !userMessage.trim()) return;
+  // A goal the user typed with /goal is theirs: never re-derived over, until /goal clear.
+  if (goalFromUser || deriving || !userMessage.trim()) return;
   deriving = true;
   try {
     const prompt = getPrompt('goal', {
@@ -95,7 +96,8 @@ export async function refreshGoal(userMessage: string): Promise<void> {
       USER_MESSAGE: userMessage.slice(0, 1000),
     });
     const line = (await llmCall(prompt)).trim().split('\n')[0].replace(/^["']|["']$/g, '').trim();
-    if (line.length > 2) {
+    // A /goal typed while this call was in flight is the user's answer — it wins.
+    if (line.length > 2 && !goalFromUser) {
       setGoal(line, false);
       log('DEBUG', 'goal_derived', { goal });
     }
