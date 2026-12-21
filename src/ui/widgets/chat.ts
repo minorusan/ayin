@@ -657,6 +657,61 @@ export function formatShellForChat(
   return lines.join('\n');
 }
 
+/**
+ * The glyph a `#<query>` probe card opens with, and the reason the fold leaves it alone.
+ *
+ * Every other tool card is output the operator did not ask to read — a fold to five lines is exactly
+ * right for a `read_file` nobody looks at unless it failed. A probe card is the opposite: its lines
+ * ARE the answer to the only thing that was asked, there is no second message carrying the result,
+ * and a fold would hide ranks 3–5 of a top-5 list. `foldToolCard` checks for this glyph first.
+ */
+const PROBE_GLYPH = '◈';   // ◈
+
+/**
+ * `#<query>` — the corpus's nearest chunks by cosine, as a card.
+ *
+ * Two lines per hit, and the SCORE IS PRINTED. This surface exists to be read as measurement rather
+ * than as an answer: `0.81` and `0.52` look identical once rendered as a ranked list, and the gap
+ * between them is the whole reason one of them is worth acting on. Cosine's relevant and irrelevant
+ * bands sit close together, so the number is the only thing that distinguishes "found it" from
+ * "these are the five least-unrelated things in the corpus".
+ *
+ * Header carries the population: five hits out of 40 vectors and five out of 4,000 are different
+ * facts about the same list, and the one on screen is the one that was ranked.
+ */
+export function formatEmbedProbeForChat(probe: {
+  query: string; model: string; searched: number; chunks: number; ms: number;
+  hits: { score: number; chunk: { question: string; answer: string; domains: string[]; files: string[]; entity: { file: string } | null } }[];
+}): string {
+  const lines: string[] = [];
+  lines.push(`{${theme.tool}-fg}${PROBE_GLYPH}{/} {bold}#${escapeBlessedTags(probe.query)}{/bold}`);
+  lines.push(`{${theme.muted}-fg}${probe.model} · ${probe.hits.length} of ${probe.searched} vector(s)`
+    + ` · ${probe.chunks} chunk(s) · ${(probe.ms / 1000).toFixed(1)}s{/}`);
+
+  if (probe.hits.length === 0) {
+    lines.push(`{${theme.err}-fg}✗{/} {${theme.muted}-fg}nothing ranked — every vector resolved to a chunk that is gone{/}`);
+    return lines.join('\n');
+  }
+
+  probe.hits.forEach((hit, i) => {
+    const where = hit.chunk.entity?.file || hit.chunk.files[0] || '';
+    const domains = hit.chunk.domains.join(', ');
+    // `score` first and fixed-width, so the column reads as a column and the eye can find the cliff.
+    const head = `{${theme.accent}-fg}${String(i + 1).padStart(2)}{/} {bold}{${theme.text}-fg}${hit.score.toFixed(3)}{/${theme.text}-fg}{/bold}`;
+    const tail = [where, domains].filter(Boolean).map((s) => escapeBlessedTags(s)).join(` {${theme.faint}-fg}·{/} `);
+    lines.push(`${head}  {${theme.subtle}-fg}${tail}{/}`);
+    lines.push(`    {${theme.text}-fg}${escapeBlessedTags(oneLine(hit.chunk.question, 160))}{/}`);
+    lines.push(`    {${theme.muted}-fg}${escapeBlessedTags(oneLine(hit.chunk.answer, 200))}{/}`);
+  });
+  return lines.join('\n');
+}
+
+/** Collapse whitespace and clip — a probe row is a handle to a chunk, not the chunk. */
+function oneLine(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
 export function toItalic(text: string): string {
   let out = '';
   for (const ch of text) {
@@ -795,6 +850,10 @@ function foldMarker(hidden: number): string {
 /** One card, capped. Returns it unchanged when folding is off or it already fits. */
 export function foldToolCard(content: string): string {
   if (!toolFolded) return content;
+  // A `#<query>` probe is the one card the operator typed in order to read. Folding it to five lines
+  // hides ranks 3–5 of a top-5 list — the fold's "not now" has no meaning for a card that IS the
+  // answer, and there is no second message behind it to unfold into.
+  if (content.startsWith(`{${theme.tool}-fg}${PROBE_GLYPH}{/}`)) return content;
   // An edit folds at DIFF_FOLD_LINES, not 5: five lines of a diff were its header, its hunk marker and
   // three lines of context — the fold hid the change and showed everything around it.
   const limit = isDiffCard(content) ? DIFF_FOLD_LINES : FOLD_LINES;

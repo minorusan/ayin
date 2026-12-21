@@ -45,6 +45,9 @@ const paint = (code: string, text: string): string => (useColor() ? `${code}${te
 export function slugFor(name: string): string {
   const bare = name.replace(/^ayin\s+/, '').replace(/^\//, '');
   if (bare.startsWith('!')) return 'bang';
+  // Same problem as `!`: every character of `#<query>` is stripped by the slug rule below, so it
+  // would land on `ayin.md` — a page about something else entirely. Named, like `bang`.
+  if (bare.startsWith('#')) return 'hash';
   // `-p` is the headless mode, and a page called `p.md` tells a reader nothing. Named, like `bang`.
   if (bare === '-p' || bare.startsWith('-p ')) return 'headless';
   // `--debug` is the FLAG form applied to a normal launch; `ayin debug` is the subcommand that writes a

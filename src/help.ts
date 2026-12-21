@@ -40,6 +40,11 @@ export const HELP: HelpEntry[] = [
     tip: 'Start a line with ! and the whole thing goes straight to your shell — no model, no tokens.',
   },
   {
+    name: '#<query>', kind: 'trick', section: 'Tricks',
+    short: 'The 5 nearest corpus chunks by cosine, with their scores. No model, no round, no reranker — the raw vector view.',
+    tip: 'Start a line with # and ayin shows the 5 nearest corpus chunks by cosine, scores and all.',
+  },
+  {
     name: 'double-Shift', kind: 'trick', section: 'Tricks',
     short: 'Bind it to `ayin launch` and it opens ayin at the folder Finder/Explorer is showing. See docs/LAUNCH.md.',
     tip: 'Bind double-Shift to `ayin launch` — it opens ayin wherever your file manager is pointed.',

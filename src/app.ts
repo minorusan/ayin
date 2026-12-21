@@ -21,7 +21,7 @@ ensureToolRuntime();
 import {
   screen, addMessage, setStatus, setAgentStatus, clearChat, noteCallCost,
   onInput, onGlobalKey, focusInput, blurInput, shutdown, getTokensDisplay,
-  showAlert, setStickyAlert, clearStickyAlert, registerCommand, formatShellForChat, clearInput,
+  showAlert, setStickyAlert, clearStickyAlert, registerCommand, formatShellForChat, formatEmbedProbeForChat, clearInput,
   lastAssistantMessage, onAssistantMessage, toggleToolOutputFold,
   escapeBlessedTags, stripBlessedTags,
   toolOutputIsProse,
@@ -62,6 +62,7 @@ import { armPostmortem, markCleanExit } from './postmortem.js';
 import { getRuleSources, legacyRulesPath, loadRules } from './rules.js';
 import { runBang, cancelBang, bangRunning } from './bang.js';
 import { checkBangSyntax } from './bang-check.js';
+import { probeEmbeddings } from './indulge/probe.js';
 import { getConfigString, setConfigValue, resetPromptsToDefaults, promptDriftWarnings, KNOWN_CONFIG_KEYS } from './prompts.js';
 import { isCorpusInjection, isLogCoverage, isVerbose, setCorpusInjection, setLogCoverage, setVerbose } from './modes.js';
 import { clearPendingCorpus, corpusForPrompt, setPendingCorpus } from './indulge/inject.js';
@@ -600,6 +601,34 @@ async function handleInput(text: string): Promise<void> {
     pushEntry(text);
     addMessage('user', text);
     await runBangLine(text);
+    return;
+  }
+  /**
+   * `#<query>` — the corpus's five nearest chunks by cosine, and nothing else. Beside `!` for the same
+   * reason: a passthrough the model never sees, costing no round, so it runs even while a turn does
+   * (queued, `#why does X` would reach the model as a question — a silent mis-send).
+   *
+   * It exists because `corpus_search` cannot be debugged from its own output. Names gate, domains
+   * gate, cosine ranks, a reranker re-ranks and a floor can discard the lot — so "the corpus has
+   * nothing" and "four stages agreed to throw away the chunk that answers it" look identical. This
+   * skips every stage and reports the one measurement they are all arguing about.
+   */
+  if (text.startsWith('#')) {
+    pushEntry(text);
+    addMessage('user', text);
+    const query = text.slice(1).trim();
+    if (!query) {
+      addMessage('system', 'Nothing after the `#`. `#<query>` shows the 5 nearest corpus chunks by cosine — no model, no round.');
+      return;
+    }
+    try {
+      addMessage('tool', formatEmbedProbeForChat(await probeEmbeddings(process.cwd(), query, 5)));
+    } catch (err) {
+      // Named, never swallowed. No corpus, no vectors, the wrong embedding model and a dead endpoint
+      // are four different problems with four different fixes; an empty list would read as a fifth —
+      // "nothing in the corpus is near your query" — the only untrue answer.
+      addMessage('system', `# ${err instanceof Error ? err.message : String(err)}`);
+    }
     return;
   }
   if (busy) {

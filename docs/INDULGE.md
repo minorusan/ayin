@@ -92,6 +92,35 @@ on CPU in milliseconds, and takes no GPU authority. **A vector is only comparabl
 same model**: mismatched dimensions crash (lucky), matching dimensions produce confident garbage
 silently. So every vector records its model, and vectors never travel — chunks do.
 
+### `#<query>` — the same store with every stage taken off (`indulge/probe.ts`)
+
+The pipeline above cannot be debugged from its own output. Names gate, domains gate, cosine ranks, a
+reranker re-ranks and a floor can discard the whole shortlist — so *"the corpus has nothing on this"*
+and *"four stages agreed to drop the one chunk that answers it"* arrive looking identical, and the
+pipeline has no way to say which happened.
+
+So the operator gets the other view. `#<query>` in the chat embeds the line, cosines it against every
+live vector under the configured model, and prints the top 5 with their scores — no gate, no rerank,
+no floor, no staleness pass, no model round, nothing into the agent's context. It is the one
+measurement the stages are all arguing about.
+
+**The score is printed because the ranking is not the information.** A top-5 list always has five
+rows, and cosine's relevant and irrelevant bands sit close together: measured on this repo's own
+corpus, a query about a file the corpus does not cover returned five rows scored 0.671–0.698, which
+is the noise floor wearing a ranking. The gap between the first row and the second is the signal.
+
+It is an **operator surface, never a tool.** The stages it skips are the ones that stop a
+confident-looking chunk being cited as fact — raw neighbours with no staleness label are exactly what
+an agent must not be handed.
+
+Everything that can go wrong throws, named: no corpus, no vectors under the model configured right
+now, an embedding endpoint that is slow or down. An empty list would make all three read as *nothing
+is near your query*, which is the one answer it must never give by accident.
+
+Cost is the whole `vectors.jsonl`, parsed and scanned per probe — the same cost `corpus_search`
+already pays per call. Measured on a 59 MB / 6,390-vector corpus: **1.4 s** end to end including the
+embed, ~236 MB transient. Fine for a key the operator presses; not a loop to put anything inside.
+
 ---
 
 ## Staleness: the corpus assists an agent that EDITS CODE
@@ -229,7 +258,8 @@ ayin indulge --deep                              # full explore per question (~8
 
 And in the TUI: `/embed` for every prompt this session, `/embedthis <q>` for one, `/corpus off` to
 disable injection entirely — because *"does retrieval help?"* is answered by running the same task
-with it off, not by intuition.
+with it off, not by intuition. `#<query>` is the inspection surface under all of them: the 5 nearest
+chunks by raw cosine, scores shown, no model round.
 
 ---
 
