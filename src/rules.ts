@@ -5,7 +5,9 @@
  *   1. `<repo>/.ayin/<file>` for each name in REPO_FILES, where <repo> is the git toplevel of the
  *      working directory (the working directory itself outside a repo). `ayin.md` is the first and,
  *      today, only one: the repo's conventions, its forbidden moves, and how to build and redeploy it.
- *   2. --rules "..." CLI flag
+ *   2. `AYIN_REMOTE_CONTEXT` — a file `ayin serve` writes per session from what the client sent
+ *      (the phone app's brief on the operator's machines). Only `--remote` sessions have it.
+ *   3. --rules "..." CLI flag
  *
  * WHY `.ayin/` AND NOT `AYIN.md` AT THE ROOT. Everything ayin owns in a repo already lives in
  * `.ayin/` (see ayin-dir.ts); the rules file is the one piece of it the repo's owners write and
@@ -57,6 +59,19 @@ export function loadRules(cwd: string): void {
   const legacy = join(root, 'AYIN.md');
   if (existsSync(legacy)) {
     log('WARN', 'rules_legacy_ignored', { source: legacy, moveTo: join(root, '.ayin', 'ayin.md') });
+  }
+
+  // The client's context for a `--remote` session (ayin serve writes it and names it in the env). Named
+  // and missing is an error, not an empty brief: the session would run blind and nobody would know.
+  const ctxFile = (process.env.AYIN_REMOTE_CONTEXT ?? '').trim();
+  if (ctxFile) {
+    if (!existsSync(ctxFile)) throw new Error(`AYIN_REMOTE_CONTEXT names ${ctxFile}, which does not exist`);
+    const content = readFileSync(ctxFile, 'utf-8').trim();
+    if (content) {
+      parts.push(`<!-- context from the client that started this session -->\n${content}`);
+      sources.push('client context');
+      log('INFO', 'rules_loaded', { source: ctxFile, length: String(content.length) });
+    }
   }
 
   // --rules flag

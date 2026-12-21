@@ -25,7 +25,7 @@
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync, writeSync, chmodSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync, chmodSync } from 'node:fs';
 import { homedir, hostname, platform } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { log } from './log.js';
@@ -36,6 +36,9 @@ const SERVE_DIR = join(AYIN_DIR, 'serve');
 const ENV_FILE = join(AYIN_DIR, 'serve.env');
 const STATE_FILE = join(SERVE_DIR, 'sessions.json');
 const LOG_DIR = join(SERVE_DIR, 'logs');
+/** Per-session context the client sent with POST /sessions (`<id>.md`); the child reads it as rules. */
+const CONTEXT_DIR = join(SERVE_DIR, 'context');
+const CONTEXT_MAX_CHARS = 32_000;
 
 const DEFAULT_PORT = 7780;
 const READY_TIMEOUT_MS = 120_000;
@@ -93,6 +96,11 @@ interface ServeSession {
   crashes: number;
   state: 'starting' | 'running' | 'failed';
   error: string | null;
+  /**
+   * The client's context for this session (the phone app sends the operator's machine/lab brief), or
+   * null. On disk, not in the record: a restarted child must get it again, and it can be 32k chars.
+   */
+  contextFile?: string | null;
 }
 
 let sessions: ServeSession[] = [];
@@ -238,7 +246,9 @@ function spawnChild(s: ServeSession): void {
   const fd = openSync(join(LOG_DIR, `${s.id}.log`), 'a');
   const child = spawn(process.execPath, [entry, '--remote'], {
     cwd: s.cwd,
-    env: process.env,
+    // A record from before contextFile existed has none; a set path is passed whether or not it still
+    // exists — rules.ts fails loud on a named file that is gone.
+    env: s.contextFile ? { ...process.env, AYIN_REMOTE_CONTEXT: s.contextFile } : process.env,
     stdio: ['ignore', fd, fd],
     // Detached: restarting the daemon (an update, a crash) must not take the sessions with it. They are
     // adopted again on boot.
@@ -466,6 +476,16 @@ async function route(cfg: ServeConfig, version: string, req: IncomingMessage, re
   }
 
   if (method === 'GET' && path === '/models') { send(200, { defaultCwd: cfg.cwd, providers: await listProviders() }); return; }
+  // The key is verified against OpenRouter before it is written, and never echoed or logged.
+  if (method === 'POST' && path === '/providers/openrouter/key') {
+    const body = await readJson(req);
+    const { saveOpenRouterKey } = await import('./tools/defs/openrouter_auth.js');
+    const r = await saveOpenRouterKey(str(body.key));
+    if (!r.ok) throw new HttpError(400, r.reason);
+    log('INFO', 'serve_openrouter_key_saved', { from: addr });
+    send(200, { ok: true, account: r.account, models: r.models, free: r.free, tools: r.tools });
+    return;
+  }
   let m = /^\/models\/([\w-]+)$/.exec(path);
   if (method === 'GET' && m) { send(200, { provider: m[1], models: await listModels(m[1]) }); return; }
 
@@ -481,11 +501,19 @@ async function route(cfg: ServeConfig, version: string, req: IncomingMessage, re
     const model = str(body.model);
     if (!provider) throw new HttpError(400, 'provider is required: GET /models lists them ("local" for the endpoint\'s own model)');
     if (provider !== 'local' && !model) throw new HttpError(400, `model is required for ${provider}: GET /models/${provider}`);
+    if (body.context !== undefined && typeof body.context !== 'string') throw new HttpError(400, 'context must be a string');
+    const context = str(body.context);
+    if (context.length > CONTEXT_MAX_CHARS) throw new HttpError(413, `context is ${context.length} chars; the limit is ${CONTEXT_MAX_CHARS}`);
     const now = new Date().toISOString();
     const s: ServeSession = {
       id: randomUUID().slice(0, 8), cwd, provider, model, pid: 0, createdAt: now, startedAt: now,
-      ayinSessionId: null, crashes: 0, state: 'starting', error: null,
+      ayinSessionId: null, crashes: 0, state: 'starting', error: null, contextFile: null,
     };
+    if (context) {
+      mkdirSync(CONTEXT_DIR, { recursive: true });
+      s.contextFile = join(CONTEXT_DIR, `${s.id}.md`);
+      writeFileSync(s.contextFile, `${context}\n`, { mode: 0o600 });
+    }
     sessions.push(s);
     restarting.add(s.id);
     try {
@@ -499,7 +527,7 @@ async function route(cfg: ServeConfig, version: string, req: IncomingMessage, re
   }
 
   m = /^\/sessions\/([\w-]+)(\/.*)?$/.exec(path);
-  if (!m) throw new HttpError(404, 'routes: GET /health · GET /models · GET /models/<provider> · GET|POST /sessions · /sessions/<id>/…');
+  if (!m) throw new HttpError(404, 'routes: GET /health · GET /models · GET /models/<provider> · POST /providers/openrouter/key · GET|POST /sessions · /sessions/<id>/…');
   const s = find(m[1]);
   const sub = m[2] ?? '';
 
@@ -507,6 +535,7 @@ async function route(cfg: ServeConfig, version: string, req: IncomingMessage, re
   if (sub === '' && method === 'DELETE') {
     sessions = sessions.filter((x) => x.id !== s.id);
     saveState();
+    if (s.contextFile) rmSync(s.contextFile, { force: true });
     // `/quit` first: it releases the model hold and removes the session's server record. A signal is the
     // fallback — on Windows SIGTERM is TerminateProcess, and no handler runs at all.
     const pid = s.pid;

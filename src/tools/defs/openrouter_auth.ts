@@ -28,6 +28,16 @@ interface Probe { free: number; tools: number; total: number; best: string[] }
 
 async function verify(key: string): Promise<{ ok: true; probe: Probe } | { ok: false; reason: string }> {
   try {
+    // THE MODEL LIST IS PUBLIC: it answers 200 to any bearer, so it proves nothing about the key (a
+    // random sk-or-v1-… was "authenticated" and saved). `/key` is the endpoint that 401s a bad one.
+    const auth = await fetch(`${OR.baseURL}/key`, {
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (auth.status === 401 || auth.status === 403) {
+      return { ok: false, reason: `that key was rejected (${auth.status}). Check for a stray character.` };
+    }
+    if (!auth.ok) return { ok: false, reason: `${OR.baseURL}/key answered ${auth.status}; the key could not be checked.` };
     const client = new OpenAI({ apiKey: key, baseURL: OR.baseURL, timeout: 20_000, maxRetries: 1 });
     const page = await client.models.list();
     const raw = page.data as unknown as Array<Record<string, unknown>>;
@@ -86,6 +96,23 @@ async function limits(key: string): Promise<string> {
   } catch {
     return '';
   }
+}
+
+/**
+ * Verify then store a pasted key, keeping the stored model — what `/openrouter <key>` does, for
+ * `ayin serve`'s POST /providers/openrouter/key (the phone app's key field). The key never appears in
+ * what this returns.
+ */
+export async function saveOpenRouterKey(text: string): Promise<
+  { ok: true; account: string; models: number; tools: number; free: number } | { ok: false; reason: string }
+> {
+  const key = KEY_RE.exec(text)?.[0];
+  if (!key) return { ok: false, reason: `no ${OR.label} key in that text — one looks like sk-or-v1-…` };
+  const check = await verify(key);
+  if (!check.ok) return { ok: false, reason: `${check.reason} Nothing was saved.` };
+  const account = await limits(key);
+  writeVendorCredentials(OR.id, OR.label, OR.envKey, OR.envModel, { key, model: readVendorModel(OR.id, OR.envModel) });
+  return { ok: true, account, models: check.probe.total, tools: check.probe.tools, free: check.probe.free };
 }
 
 function summary(): string {

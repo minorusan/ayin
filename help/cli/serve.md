@@ -19,7 +19,8 @@ One daemon per machine that a client on the network (a phone app) uses to start 
     GET    /models                          {defaultCwd, providers: [{id, label, configured}]}
     GET    /models/<provider>               {models: [{id, note?, ctx?}]}   local: [] (the endpoint decides)
     GET    /sessions                        every session: id, cwd, provider, model, state, busy, lastMessageId
-    POST   /sessions {provider, model, cwd?}   start one on that model; 201 when it is ready
+    POST   /providers/openrouter/key {key}  verify the key with OpenRouter, then save it to ~/.ayin-cli/openrouter.env
+    POST   /sessions {provider, model, cwd?, context?}   start one on that model; 201 when it is ready
     GET    /sessions/<id>
     DELETE /sessions/<id>                   end it
     POST   /sessions/<id>/model {provider, model}   the typed `/model <provider> <model>`
@@ -29,6 +30,10 @@ One daemon per machine that a client on the network (a phone app) uses to start 
     POST   /sessions/<id>/prompts/reply {promptId, replyId}
 
 Ten wrong tokens from one address within a minute get 429. Plain HTTP: the token is equivalent to a shell on the machine, so use it on a network you trust. A second `ayin serve` on the same machine refuses to start.
+
+`context` (≤ 32,000 chars) is the client's standing brief for the session: the daemon writes it to `~/.ayin-cli/serve/context/<id>.md` and the session reads it as rules, in its system prompt on every turn, through restarts and `/resume`. Ending the session deletes the file.
+
+A session that ended is gone from `GET /sessions` and its routes answer 404. One whose process died shows `alive: false` until the daemon brings it back (within about 15 s).
 
 A session that dies is started again in the same directory on the same model and `/resume`d to its conversation. One that dies within a minute of starting three times running is marked `failed` with its log tail, and left alone. Sessions are detached: restarting the daemon does not end them. Session logs: `~/.ayin-cli/serve/logs/<id>.log`.
 

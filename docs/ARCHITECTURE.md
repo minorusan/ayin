@@ -1297,6 +1297,16 @@ It adds no path into the agent. A model change is the typed `/model`, a message 
   `AYIN_SERVE_CWD`) and waits until the child's server reports a session id. It then types
   `/model <provider> <model>` and answers 201. The child's port comes from the `daemon-<pid>.json` record
   its server publishes. A record whose server reports another pid is not that child.
+- **The client's brief.** `POST /sessions` may carry `context` (≤ 32,000 chars): standing facts the
+  client wants every turn to see, such as the operator's machines. The daemon writes it to
+  `serve/context/<id>.md` (0600), records the path, and spawns the child with `AYIN_REMOTE_CONTEXT`
+  naming it; `rules.ts` reads it as a rules source, so it sits in the system message's kept prefix on
+  every turn and comes back with every restart. A named file that is missing fails the child loudly. A
+  file, not an argument: it can be large, and a restarted child must find it again. `DELETE` removes it.
+- **A key from the client.** `POST /providers/openrouter/key {key}` runs what `/openrouter <key>` runs:
+  check the key against OpenRouter's `/key`, then write `~/.ayin-cli/openrouter.env`. The model list is
+  public and answers any bearer, so it proves nothing about a key: a random `sk-or-v1-…` passed it and was
+  saved until `verify` checked `/key` first. The key is never echoed or logged.
 - **Surviving the power cut.** Every session is a record in `~/.ayin-cli/serve/sessions.json`, written
   with temp + fsync + rename. A file that cannot be read anyway is moved aside to `.corrupt-<ms>`, and the
   daemon starts empty and says why on `/health` and `GET /sessions`. Exiting instead would crash-loop under
