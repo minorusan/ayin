@@ -559,10 +559,12 @@ export type ThinkReason = 'user-prompt' | 'full-view' | 'edit-failed';
  * operator overrides that force it on every call (`--thinking`, and `AYIN_OLLAMA_THINK=1` for the native
  * Ollama provider). Everything else is off.
  */
-export function thinkFor(reason: ThinkReason | undefined, providerName: string, toolRoundThinks = false): { on: boolean; why: string } {
+export function thinkFor(reason: ThinkReason | undefined, providerName: string, toolRounds?: 'always' | 'never'): { on: boolean; why: string } {
+  const toolRoundThinks = toolRounds === 'always';
   // The reply cap is shared with thinking: a round that spent all of it came back empty, and thinking
   // again on the same history spends it again. One round without, then as before.
   if (toolRoundThinks && thinkingAteLastReply) { thinkingAteLastReply = false; return { on: false, why: 'off: the last reply was all thinking' }; }
+  if (toolRounds === 'never' && !THINKING_MODE) return { on: false, why: 'off: dialect, tool round' };
   if (reason) return { on: true, why: reason };
   if (toolRoundThinks) return { on: true, why: 'dialect: tool round' };
   if (THINKING_MODE) return { on: true, why: 'forced: --thinking' };
@@ -833,7 +835,7 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
     span?.resource('retrieveMs', opts.embeddings.retrieveMs);
     if (opts.embeddings.embedModel) span?.set('ayin.embed_model', opts.embeddings.embedModel);
   }
-  const think = thinkFor(opts.think, provider.name, declared && DIALECTS.some((d) => d.thinksOnToolRounds?.(effModelId) === true));
+  const think = thinkFor(opts.think, provider.name, declared ? DIALECTS.map((d) => d.toolRoundThinking?.(effModelId)).find(Boolean) : undefined);
   span?.set('ayin.think', think.on);
   span?.set('ayin.think_reason', think.why);
   if (think.on) log('INFO', 'llm_think', { why: think.why, purpose });

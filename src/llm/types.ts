@@ -99,10 +99,14 @@ export interface ModelDialect {
    */
   readonly requiresNativeTools?: boolean;
   /**
-   * The served model makes its tool calls reliably only when it thinks first. Measured by replaying
+   * Thinking on rounds that declare tools, when the model leaves no choice per round.
+   *
+   * `always`: it makes its tool calls reliably only when it thinks first. Measured by replaying
    * seven stalled rounds six times each way: with thinking off a third of the replies were prose
-   * with no call (14 of 42), with it on one was (1 of 42). Or its template puts the thinking level ahead
-   * of the conversation, where switching it between rounds discards the cached prefix (glimmer 1.5).
+   * with no call (14 of 42), with it on one was (1 of 42). 
+   *
+   * `never`: its template puts the level ahead of the conversation, where switching it discards the cached
+   * prefix, and its lowest level still thinks (glimmer 1.5).
    */
-  thinksOnToolRounds?(modelId: string): boolean;
+  toolRoundThinking?(modelId: string): 'always' | 'never' | undefined;
 }

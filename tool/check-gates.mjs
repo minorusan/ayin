@@ -675,8 +675,12 @@ ok(/unread: \d+-\d+/.test(r1) && /slide there/.test(r1) && !r1.includes('900\tli
 ok(!/line 1000\b/.test(r1), 'the cap actually applies');
 // The SECOND param-free read must not repeat the first window — that was a wasted round.
 let r1b = await readTool.execute({ path: bigFile });
-ok(/slid past what you already read/.test(r1b) && /line 1000\b/.test(r1b),
+const firstEnd = Number(/^\(lines 1-(\d+)/.exec(r1)?.[1]);
+ok(/slid past what you already read/.test(r1b) && r1b.includes(`\n${firstEnd + 1}\tline ${firstEnd + 1}`) && !/\n1\tline 1\n/.test(r1b),
   'a repeated param-free read SLIDES to the unread part instead of returning the same top slice', r1b.split('\n')[0]);
+let slides = 2;
+for (let r = r1b; !/line 1000\b/.test(r) && slides < 9; slides++) r = await readTool.execute({ path: bigFile });
+ok(slides < 9, "and goes on until the whole file has been seen", `${slides} reads`);
 let r2 = await readTool.execute({ path: bigFile, offset: '191' });
 ok(/^\(lines 191-/.test(r2) && /\n191\tline 191/.test(`\n${r2}`), 'offset is the LINE NUMBER — a grep hit pasted straight in lands on that line, not the one after', r2.split('\n')[1]);
 writeFileSync(join(sRoot, 'bin.dat'), Buffer.from([0x41, 0x00, 0x42, 0x00]));
@@ -1066,8 +1070,67 @@ console.log('\nnaama: authoring a design as structured facts');
 console.log('\nthinking does not move the cached prefix');
 {
   const { GlimmerDialect } = await import(`file://${join(DIST, 'llm', 'dialects', 'glimmer.js')}`);
+  const { thinkFor } = await import(`file://${join(DIST, 'llm', 'manager.js')}`);
   const g = new GlimmerDialect();
-  ok(g.thinksOnToolRounds('muse-glimmer-1.5:30b') && !g.thinksOnToolRounds('muse-glimmer:30b'), 'glimmer 1.5 thinks on every tool round: its template puts the switch ahead of the conversation');
+  ok(g.toolRoundThinking('muse-glimmer-1.5:30b') === 'never' && g.toolRoundThinking('muse-glimmer:30b') === undefined, 'glimmer 1.5 has one thinking level for tool rounds: its template puts the switch ahead of the conversation');
+  ok(!thinkFor('user-prompt', 'resource', 'never').on && thinkFor('user-prompt', 'resource').on && thinkFor(undefined, 'resource', 'always').on,
+    'never outranks a round that asks to think; always thinks unasked; otherwise the round decides');
+}
+
+console.log('\na reply that leaked control tokens is not copied back to the model');
+{
+  const { structureToolHistory: send } = await import(`file://${join(DIST, 'llm', 'tool-history.js')}`);
+  const sent = (content) => send([{ role: 'assistant', content }], [])[0].content;
+  ok(sent('I will look. to=list_dir>\n<parameter name=path>/x</parameter>\n</function><|eom|><|start|>assistant to=list_dir>') === 'I will look.', 'the words stay, the wreck goes', sent('I will look. to=list_dir>\n<|eom|>'));
+  ok(sent('<|start|>assistant') !== '', 'and what is left is never an empty turn');
+  ok(sent('The token `<|eom|>` ends a call, `<parameter name=x>` opens one.').endsWith('opens one.'), 'a reply ABOUT the tokens is left alone');
+}
+
+console.log('\na restart keeps what the session read and ran');
+{
+  const home = mkdtempSync(join(tmpdir(), 'ayin-window-'));
+  const run = (code, args = []) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `
+    const at = (p) => import(${JSON.stringify(`file://${DIST}/`)} + p);
+    const [store, journal, state] = await Promise.all(['session-store.js', 'agent/journal.js', 'agent/state.js'].map(at));
+    store.setSessionId('11111111-2222-3333-4444-555555555555'); const win = state.conversationWindow;
+    const out = await (async () => { ${code} })(); console.log('@@' + JSON.stringify(out) + '@@'); process.exit(0);`, ...args],
+    { encoding: 'utf-8', env: { ...process.env, HOME: home, USERPROFILE: home } }).split('@@')[1]);
+  run(`win.push({ role: 'user', content: 'which browser?' }, { role: 'assistant', content: '', toolCall: { name: 'bash', params: { command: 'ls' } } },
+    { role: 'user', content: '<tool_response>chrome</tool_response>', toolResult: { name: 'bash', head: '' } }, { role: 'assistant', content: 'Chrome.', continues: true });
+    journal.beginTurnJournal('q'); journal.endTurnJournal(); return 1;`);
+  const back = run(`journal.restoreSessionWindow(store.loadSessionWindow('11111111-2222-3333-4444-555555555555')); return { win, cut: store.loadTurnJournal('11111111-2222-3333-4444-555555555555') };`);
+  ok(back.win.length === 4 && back.win[1].toolCall?.name === 'bash' && /chrome/.test(back.win[2].content) && back.win[2].toolResult?.name === 'bash', 'the call and its result come back, in the shape the model is sent');
+  ok(back.win[3].continues === undefined && back.cut === null, 'a finished turn is not an interrupted one');
+  const twice = run(`win.push({ role: 'user', content: 'cut' }); journal.beginTurnJournal('cut'); win.length = 0;
+    journal.resumeInterruptedTurn(store.loadTurnJournal('11111111-2222-3333-4444-555555555555')); return [store.loadSessionWindow('11111111-2222-3333-4444-555555555555').length, store.loadTurnJournal('11111111-2222-3333-4444-555555555555')];`);
+  ok(twice[0] === 1 && twice[1] === null, 'an interrupted turn, once put back, survives a second restart too');
+  ok(run(`return store.loadSessionWindow('99999999-0000-0000-0000-000000000000');`) === null, 'an older session without one falls back to its record');
+  const app = readFileSync(join(DIST, '..', 'src', 'app.ts'), 'utf-8');
+  ok(/restoreSessionWindow\(kept\)/.test(app), '/resume uses it');
+  rmSync(home, { recursive: true, force: true });
+}
+
+console.log('\na read never promises lines the window cuts out');
+{
+  const { fitSpan } = await import(`file://${join(DIST, 'tools', 'lib.js')}`);
+  const win = await import(`file://${join(DIST, 'agent', 'window.js')}`);
+  const guard = await import(`file://${join(DIST, 'tools', 'readGuard.js')}`);
+  const lines = Array.from({ length: 1000 }, () => 'x'.repeat(95));
+  ok(fitSpan(lines, [1, 1000], 5000)[0] === 1 && fitSpan(lines, [1, 1000], 5000)[1] < 60, 'a window read downward keeps its first line');
+  ok(fitSpan(lines, [1, 1000], 5000, 1000)[1] === 1000 && fitSpan(lines, [1, 1000], 5000, 1000)[0] > 940, 'a tail keeps its last');
+  const mid = fitSpan(lines, [400, 600], 5000, 500); ok(mid[0] < 500 && mid[1] > 500, 'around keeps its centre');
+  ok(JSON.stringify(fitSpan(['y'.repeat(9000)], [1, 1], 100)) === '[1,1]', 'one endless line is still returned');
+  const dir = mkdtempSync(join(tmpdir(), 'ayin-reads-'));
+  const [a, b] = ['a.txt', 'b.txt'].map((n) => { const p = join(dir, n); writeFileSync(p, Array.from({ length: 300 }, (_, i) => `${n} ${i + 1} ${'z'.repeat(60)}`).join('\n')); return p; });
+  for (const [name, params] of [['read_files', { paths: `${a},${b}` }], ['read_file', { path: b }]]) {
+    const { tool } = await import(`file://${join(DIST, 'tools', 'defs', `${name}.js`)}`);
+    const out = await tool.execute(params);
+    ok(out.length <= win.resultLimit(name) && !/OMITTED|omitted from the MIDDLE/.test(win.clipForWindow(out, win.resultLimit(name))), `${name}: the whole reply reaches the model`, `${out.length} of ${win.resultLimit(name)}`);
+    ok(!/COMPLETE/.test(out) && /unread/.test(out), `${name}: and says what is unread`);
+  }
+  const seen = guard.coverage(b)?.spans ?? [];
+  ok(seen.length > 0 && !seen.some(([, to]) => to >= 300), 'the edit guard is armed with the lines that arrived', JSON.stringify(seen));
+  rmSync(dir, { recursive: true, force: true });
 }
 
 console.log('\nlook says when a picture arrived too small to read');

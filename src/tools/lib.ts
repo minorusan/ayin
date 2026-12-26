@@ -104,6 +104,34 @@ export async function readCap(): Promise<number> {
   }
 }
 
+/** Share kept for the header, the footer and the notes a reader puts around the lines. */
+const READ_FRAME_SHARE = 0.12;
+
+/** The characters of file text one read may return: the budget the window will hold it to. */
+export async function readChars(): Promise<number> {
+  const { fileResultChars } = await import('../agent/window.js');
+  return Math.floor(fileResultChars() * (1 - READ_FRAME_SHARE));
+}
+
+/** What a numbered line costs in the reply. */
+export const lineCost = (line: string, n: number): number => line.length + String(n).length + 2;
+
+/**
+ * The part of `span` (1-based, inclusive) that fits in `chars`, grown outward from `keep`: the first line for a
+ * window read downward, the last for a tail, the centre for `around`. Never empty.
+ */
+export function fitSpan(lines: string[], span: [number, number], chars: number, keep = span[0]): [number, number] {
+  let from = Math.min(Math.max(keep, span[0]), span[1]);
+  let to = from;
+  let left = chars - lineCost(lines[from - 1] ?? '', from);
+  for (let grew = true; grew;) {
+    grew = false;
+    if (to < span[1] && lineCost(lines[to], to + 1) <= left) { left -= lineCost(lines[to], to + 1); to++; grew = true; }
+    if (from > span[0] && lineCost(lines[from - 2], from - 1) <= left) { left -= lineCost(lines[from - 2], from - 1); from--; grew = true; }
+  }
+  return [from, to];
+}
+
 /**
  * Tool arguments arrive from the model as STRINGS, so `ignore_case="false"` is a non-empty string and
  * a plain truthiness test turns the flag ON — the opposite of what the model asked for. A model that

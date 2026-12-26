@@ -57,10 +57,11 @@ agent loop thinks on exactly three kinds of round (`turn.thinkNext`, consumed by
 `full-view` — the round that reads a `full_view` / call-of-truth sheet; `edit-failed` — the round that
 reads a FAILED `str_replace` / `write_file` / `prefab_edit` (measured: thinking after a landed edit cost
 114 s and 13k characters to decide to re-read files already grepped, so a success does not think). Greps, reads, tool follow-ups and every
-sub-call (explore, QA, triage, summaries) do not think. A dialect can ask for more: `thinksOnToolRounds`
-(qwen4) thinks on every round that declares tools, because with thinking off a third of its replies were
-prose with no call; so does glimmer 1.5, whose template puts the thinking level right after the tool list, so
-that switching it re-read the whole conversation twice per message (36 s and 40 s at 36k tokens). A tool round whose reply was all thinking (the endpoint's reply cap is shared with
+sub-call (explore, QA, triage, summaries) do not think. A dialect can decide for every round that declares tools
+(`toolRoundThinking`): qwen4 `always`, because with thinking off a third of its replies were prose with no call;
+glimmer 1.5 `never`, because its template puts the level right after the tool list and switching it re-read the
+whole conversation twice per message (36 s and 40 s at 36k tokens). "Never" is that model's lowest level, not
+none. Always-high was tried first and made it announce its plan again on 9 of 38 rounds. `--thinking` still wins. A tool round whose reply was all thinking (the endpoint's reply cap is shared with
 it) is followed by one round that does not think, whatever the reason. The forced-tool-call route
 (`/v1/chat/completions`) cannot think, so a thinking round skips it.
 
@@ -1235,6 +1236,20 @@ the fallback may be prose, and the no-call note handles it as before.
 Known gaps: the `/v1` request carries none of `/api/generate`'s `priority`, `owner` or `requestId`, and
 no `thinking` flag; and a turn that alternates between the two routes is rendered by two templates, so
 the server's prefix cache may miss on the switch.
+
+### One budget for what a read returns (`agent/window.ts#fileResultChars`)
+
+`read_file` and `read_files` cut their reply to the characters the window will admit, on a line, and say what is
+unread. They used to count lines only while the window clipped characters, so "every file COMPLETE, nothing
+withheld" could arrive with its middle missing, and the edit guard had recorded the missing lines as read. File text
+gets a quarter of the context size in characters, other results 8 %; both keep the same floor, and
+`toolResultChars` overrides both.
+
+### Leaked control tokens are not sent back (`llm/tool-history.ts`)
+
+A reply that carries raw control tokens (`<|eom|><|start|>assistant to=…`) is a mangled call shown as prose. Kept
+in history the model copied it, the server refused the reply and its retry, and the session was over. At the door
+such a reply is cut to the words before the wreck. The transcript still shows what was said.
 
 ### The turn in flight is on disk (`agent/journal.ts`, `session-store.ts`)
 
@@ -6623,9 +6638,13 @@ separate processes start their own trace rather than nesting (no `traceparent` p
   one JSON line per prompt / tool call / answer to `~/.ayin-cli/sessions/<id>.jsonl`, each line
   carrying its `cwd`; `syncSession()` (called each turn by the agent) keeps a
   `<id>.checkpoint.json` sidecar with the rolling summary. `/resume` rebuilds context from both:
-  summary from the sidecar, the last 20 turns replayed from the record. **Tool calls are excluded
-  from the replay** — they're in the record to read, but replaying them would spend the context
-  budget on output the model already acted on.
+  summary from the sidecar, the last 20 turns replayed from the record.
+  - **The model gets its whole window back, tool calls and results included.** When an interactive turn ends,
+    `agent/journal.ts` writes the window to `<id>.window.json` (temp + rename; the 40 newest are kept) and
+    `/resume` restores it. Replaying the record alone brought back 7k tokens of an 82k conversation: the session
+    looked for the same browser seven times and tried a command it had been refused. The record is the
+    fallback for a session without the file, and an interrupted turn's journal wins over both. What does not
+    fit a smaller model is trimmed when the prompt is built, like any other history.
   - **Both exits record the answer.** A turn ends by a reply OR by `finish()`, and only the reply
     path called `recordAnswer` — so a finish-ended turn left prompts and tool calls and no answer,
     and the resume replayed the user asking twice and nothing the agent did (session ecd6b744: 2

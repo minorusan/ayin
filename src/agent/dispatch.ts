@@ -43,7 +43,7 @@ import { criticEnabled } from './task.js';
 import { noteRulesEdit } from './rules-review.js';
 import { noteTreeWrite, treeChangedFiles } from './tree.js';
 import { Flow, RoundCtx, TurnState, askForLastWord, EMPTY_RESULT_CHARS, MUTATING_TOOLS, BARREN_NUDGE_EVERY, PASS_ROUNDS_WHEN_UNBOUNDED } from './turn-state.js';
-import { clipForWindow, pushToWindow } from './window.js';
+import { clipForWindow, pushToWindow, resultLimit } from './window.js';
 
 /** Same clipping the transcript uses — a preview, not the params. */
 export const paramPreviewOf = (p: Record<string, string>): string =>
@@ -531,7 +531,7 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
   if (lostWhyNow?.kind === 'clap') {
     st.lostAtRound = round;
     st.lostWhy = lostWhyNow.why;
-    pushToWindow('user', renderToolResult(echo ?? clipForWindow(result, undefined, artifactPath)));
+    pushToWindow('user', renderToolResult(echo ?? clipForWindow(result, resultLimit(name), artifactPath)));
     if (nativeMode) conversationWindow[conversationWindow.length - 1].toolResult = { name, head: '' };
     // `continue roundLoop` for the same reason as the blocked-call clap above: this is the tool
     // loop, and the last word has to come from the model, not from the next call in the batch.
@@ -548,7 +548,7 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
     ? { body: echo, suppressRepeatNote: true }
     : name === 'full_view'
       ? { body: getPrompt('fullView', { TASK: st.currentGoal, RESULTS: result }), suppressRepeatNote: true }
-      : shapeFileResult(name, params as Record<string, unknown>, result, clipForWindow(result, undefined, artifactPath), conversationWindow);
+      : shapeFileResult(name, params as Record<string, unknown>, result, clipForWindow(result, resultLimit(name), artifactPath), conversationWindow);
   if ((name === 'bash' || name === 'grep') && echo === null && !result.startsWith('Error:')) {
     const base = name === 'bash' && params.cwd ? resolveAgainstCwd(String(params.cwd)) : process.cwd();
     const named = name === 'bash'

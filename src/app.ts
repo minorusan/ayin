@@ -43,7 +43,7 @@ import { toggleQaSession, forceQaNextTurn } from './qa/index.js';
 import { toggleSkepticSession, forceSkepticNextTurn } from './qa/skeptic.js';
 import { togglePresenterSession, forcePresenterNextTurn } from './presenter/index.js';
 import { isSubagent } from './subagents.js';
-import { runAgent, interruptAgent, enqueueAgentMessage, takeStrandedOperatorMessages, restoreConversation, recordSlashTurn, resumeInterruptedTurn } from './agent.js';
+import { runAgent, interruptAgent, enqueueAgentMessage, takeStrandedOperatorMessages, restoreConversation, recordSlashTurn, restoreSessionWindow, resumeInterruptedTurn } from './agent.js';
 import { setLeanTools, findToolBySlash, slashTools, loadTools } from './tools.js';
 import { startPromptServer, serverLanUrl, serverUrl } from './prompt-server.js';
 import { appendTurn as appendTicketTurn } from './sprint/chat.js';
@@ -85,6 +85,7 @@ import {
   initSession,
   listSessions,
   loadSessionCheckpoint,
+  loadSessionWindow,
   resolveSessionId,
   findInterruptedTurn,
   loadTurnJournal,
@@ -1364,6 +1365,9 @@ async function handleInput(text: string): Promise<void> {
           // the operator's next message continues it.
           const cutTurn = loadTurnJournal(resolveSessionId(targetId) ?? targetId);
           const cutMessages = cutTurn ? resumeInterruptedTurn(cutTurn) : 0;
+          // Otherwise what its last finished turn left: the same window, tool calls and results included.
+          const kept = cutTurn ? null : loadSessionWindow(targetId);
+          const keptMessages = kept ? restoreSessionWindow(kept) : 0;
           clearChat();
           addMessage('system', `── resumed ${(resolveSessionId(targetId) ?? targetId).slice(0, 8)} · ${restored} turns replayed below ──`);
           for (const turn of checkpoint.recent) {
@@ -1377,7 +1381,7 @@ async function handleInput(text: string): Promise<void> {
           // Say what was actually restored — "resumed" with an empty window is a lie you only
           // discover two turns later.
           const rid = (resolveSessionId(targetId) ?? targetId).slice(0, 8);
-          addMessage('system', `Resumed ${rid} — ${checkpoint.recent.length} turns of context${checkpoint.summary ? ' + rolling summary' : ' (no summary was checkpointed)'}. New turns append to the same record.`);
+          addMessage('system', `Resumed ${rid} — ${checkpoint.recent.length} turns of context${keptMessages ? `, and all it had read and run (${keptMessages} messages)` : ''}${checkpoint.summary ? ' + rolling summary' : ''}. New turns append to the same record.`);
           if (checkpoint.summary) {
             addMessage('system', `Context: ${checkpoint.summary.substring(0, 200)}`);
           }

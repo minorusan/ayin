@@ -88,9 +88,12 @@ export class GlimmerDialect implements ModelDialect {
   get rejectsNativeTools(): boolean { return !this.requiresNativeTools; }
   /**
    * 1.5 renders the thinking level right after the tool list, ahead of the conversation, so a round that
-   * switches it re-reads everything: twice per message when only the first round of a turn thinks.
+   * switches it re-reads everything: twice per message when only the first round of a turn thinks. Asked to
+   * think it uses its highest level, asked not to its lowest, never none. Constant high was tried: its reasoning
+   * is not kept between rounds, so 9 of 38 rounds began by announcing the plan again (1 of 168 before), and one
+   * edit was thought about for two minutes.
    */
-  thinksOnToolRounds(modelId: string): boolean { return /glimmer-1\.5/i.test(modelId); }
+  toolRoundThinking(modelId: string): 'never' | undefined { return /glimmer-1\.5/i.test(modelId) ? 'never' : undefined; }
 
   matches(modelId: string): boolean {
     this.servedModel = modelId;

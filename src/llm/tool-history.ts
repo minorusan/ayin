@@ -47,18 +47,28 @@ function typed(params: Record<string, string>, schema: ToolSchema): Record<strin
   return out;
 }
 
+/**
+ * A REPLY THAT LEAKED CONTROL TOKENS IS NOT SHOWN TO THE MODEL AGAIN. It copies them: one mangled call kept as
+ * prose ("… to=list_dir> <parameter …> <|eom|><|start|>assistant …") made the server refuse the next reply and
+ * its retry, and the session was over. The words before the wreck stay. Quoted in backticks they are a topic.
+ */
+const LEAKED = /(?<!`)<\|(?:start|eom|eot|im_start|im_end)\|>/;
+const WRECK = /\s*(?:\bto=[\w.]+\s*>|<parameter[ =]|<function[ =]|<atem:|<\|(?:start|eom|eot|im_start|im_end)\|>)[\s\S]*$/;
+const withoutLeak = (m: LlmMessage): string =>
+  (m.role === 'assistant' && LEAKED.test(m.content) ? m.content.replace(WRECK, '') || '…' : m.content);
+
 /** How far past a call its result may sit. One harness note can be pushed between them. */
 const RESULT_WITHIN = 3;
 
 export function structureToolHistory(messages: LlmMessage[], tools: ToolSchema[] | undefined): LlmMessage[] {
-  if (!messages.some((m) => m.toolCall)) return messages;
+  if (!messages.some((m) => m.toolCall || (m.role === 'assistant' && LEAKED.test(m.content)))) return messages;
   const byName = new Map((tools ?? []).map((t) => [t.name, t]));
   // An id is a hash of the call plus how many times that exact call came before it: unique within
   // the request, and the same bytes on every round, so the server's prefix cache still matches.
   const seen = new Map<string, number>();
   const moved = new Set<number>();
   const out: LlmMessage[] = [];
-  const plain = (m: LlmMessage): LlmMessage => ({ role: m.role, content: m.content });
+  const plain = (m: LlmMessage): LlmMessage => ({ role: m.role, content: withoutLeak(m) });
   for (let i = 0; i < messages.length; i++) {
     if (moved.has(i)) continue;
     const m = messages[i];

@@ -34,7 +34,7 @@
  */
 
 import type { Tool } from '../base.js';
-import { readCap, resolveAgainstCwd, suggestSimilarPaths } from '../lib.js';
+import { fitSpan, lineCost, readCap, readChars, resolveAgainstCwd, suggestSimilarPaths } from '../lib.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { isImagePath } from '../../image.js';
@@ -197,7 +197,12 @@ export const tool: Tool = {
       return `Error: nothing readable.\n${skipped.map((s) => `  ${s}`).join('\n')}`;
     }
 
-    allocate(ok, total);
+    // The budget is characters as much as lines: what the window would cut is not promised here.
+    let charsLeft = await readChars();
+    const cost = ok.reduce((n, f) => n + f.lines.reduce((m, l, i) => m + lineCost(l, i + 1), 0), 0);
+    const allLines = ok.reduce((n, f) => n + f.total, 0);
+    const fits = cost > charsLeft ? Math.max(1, Math.floor((allLines * charsLeft) / cost)) : total;
+    allocate(ok, Math.min(total, fits));
 
     const blocks: string[] = [];
     let spent = 0;
@@ -219,7 +224,8 @@ export const tool: Tool = {
       }
       // Snapped to a structural break so a clipped file does not end mid-function — the same reason
       // `read_file` snaps, and the same helper, so the two cannot disagree about where a break is.
-      const end = share >= f.total ? f.total : snapEnd(f.lines, 1, Math.max(1, share), f.total);
+      const snapped = share >= f.total ? f.total : snapEnd(f.lines, 1, Math.max(1, share), f.total);
+      const end = fitSpan(f.lines, [1, snapped], charsLeft)[1];
       const shown = f.lines.slice(0, end);
       const bytes = f.bytes >= 1024 ? `${(f.bytes / 1024).toFixed(1)} KB` : `${f.bytes} B`;
       const head = end >= f.total
@@ -228,6 +234,7 @@ export const tool: Tool = {
       blocks.push(`${head}\n${shown.map((l, i) => `${i + 1}\t${l}`).join('\n')}`);
       spent += end;
       remaining -= end;
+      charsLeft = Math.max(0, charsLeft - shown.reduce((n, l, i) => n + lineCost(l, i + 1), 0));
       // Armed with what actually came back, never with the whole file. See the header.
       recordRead(f.resolved, [1, end], f.total);
     }

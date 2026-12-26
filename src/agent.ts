@@ -94,4 +94,4 @@ export async function runAgent(userInput: string): Promise<void> {
     await flushTraces(3_000).catch(() => {});
   }
 }
-export { resumeInterruptedTurn } from './agent/journal.js';
+export { restoreSessionWindow, resumeInterruptedTurn } from './agent/journal.js';

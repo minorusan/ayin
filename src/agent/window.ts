@@ -104,6 +104,23 @@ export function windowResultChars(): number {
   return Math.max(WINDOW_RESULT_CHARS_DEFAULT, Math.floor(ctx * 0.08));
 }
 
+/** Tools whose result is file text, cut to `fileResultChars` by the tool itself, on a line. */
+const FILE_READERS = new Set(['read_file', 'read_files']);
+
+/**
+ * What one read may return. The reader and the clip ask this same function: the reader counted LINES (8,192 at
+ * a 256k window) and the clip characters (21,000), so a read headed "every file COMPLETE, nothing withheld"
+ * reached the model with its middle cut out, and the edit guard had recorded those lines as read.
+ *
+ * Roomier than other results, because file text is what the work is about; the floor is the same.
+ */
+export function fileResultChars(): number {
+  if (getConfig('toolResultChars', 0) > 0) return windowResultChars();
+  return Math.max(windowResultChars(), Math.floor(activeContextTokens() * 0.25));
+}
+
+export const resultLimit = (tool: string): number => (FILE_READERS.has(tool) ? fileResultChars() : windowResultChars());
+
 /**
  * `where` names the artifact holding the WHOLE result, and it is the half that was missing.
  *

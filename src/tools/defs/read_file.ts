@@ -1,5 +1,5 @@
 import type { Tool } from '../base.js';
-import { readCap, resolveAgainstCwd, suggestSimilarPaths } from '../lib.js';
+import { fitSpan, readCap, readChars, resolveAgainstCwd, suggestSimilarPaths } from '../lib.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, extname, join, relative, sep } from 'node:path';
 import { addPendingImage, isImagePath, preprocessImage } from '../../image.js';
@@ -404,6 +404,10 @@ export const tool: Tool = {
         c.set('reason', 'offsetPastEnd');
         return `Error: offset ${askedOffset} is past the end of ${params.path} (${total} lines).`;
       }
+      // Cut here, on a line, or the window cuts it blind — see `agent/window.ts#fileResultChars`.
+      const chars = await readChars();
+      if (outlineTail) outlineTail = fitSpan(lines, outlineTail, Math.floor(chars / 3), outlineTail[1]);
+      span = fitSpan(lines, span, outlineTail ? Math.floor((chars * 2) / 3) : chars, tailN ? span[1] : askedAround || span[0]);
       const off2 = span[0] - 1;
       const slice = lines.slice(span[0] - 1, span[1]);
       if (!slice.length) {

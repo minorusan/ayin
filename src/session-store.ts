@@ -413,6 +413,53 @@ export async function syncSession(
   }
 }
 
+// ── the window between turns ─────────────────────────────────────────────────────────────────────
+
+/**
+ * WHAT THE MODEL KNEW WHEN THE LAST TURN ENDED, tool calls and results included.
+ *
+ * The record replays words. A resume from it brought back 7k tokens of an 82k conversation: every file
+ * read and every command run was gone, so the session looked for the same browser seven times and tried a
+ * command it had already been refused. Written whole when a turn ends; the record stays the fallback.
+ */
+const KEEP_WINDOWS = 40;
+const WINDOW_SUFFIX = '.window.json';
+
+export function saveSessionWindow(window: TurnJournal['window']): void {
+  const id = sessionId;
+  if (!id) return;
+  try {
+    mkdirSync(SESSIONS_DIR, { recursive: true });
+    const path = join(SESSIONS_DIR, `${id}${WINDOW_SUFFIX}`);
+    const isNew = !existsSync(path);
+    writeFileSync(`${path}.tmp`, JSON.stringify({ version: VERSION, savedAt: new Date().toISOString(), window }));
+    renameSync(`${path}.tmp`, path);
+    if (isNew) pruneWindows();
+  } catch (e) {
+    log('WARN', 'session_window_not_saved', { error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/** Oldest first out. Only this copy goes: the session's record is untouched and still resumes. */
+function pruneWindows(): void {
+  const all = readdirSync(SESSIONS_DIR).filter((f) => f.endsWith(WINDOW_SUFFIX))
+    .map((f) => ({ path: join(SESSIONS_DIR, f), at: statSync(join(SESSIONS_DIR, f)).mtimeMs }))
+    .sort((a, b) => b.at - a.at);
+  for (const { path } of all.slice(KEEP_WINDOWS)) rmSync(path, { force: true });
+}
+
+export function loadSessionWindow(idOrPrefix: string): TurnJournal['window'] | null {
+  const path = join(SESSIONS_DIR, `${resolveSessionId(idOrPrefix) ?? idOrPrefix}${WINDOW_SUFFIX}`);
+  if (!existsSync(path)) return null;
+  try {
+    const { window } = JSON.parse(readFileSync(path, 'utf8')) as { window?: TurnJournal['window'] };
+    return Array.isArray(window) && window.length ? window : null;
+  } catch (e) {
+    log('WARN', 'session_window_unreadable', { error: e instanceof Error ? e.message : String(e) });
+    return null;
+  }
+}
+
 // ── the turn in flight ───────────────────────────────────────────────────────────────────────────
 
 /**
