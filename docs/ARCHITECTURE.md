@@ -46,7 +46,7 @@ The endpoint is resolved by `llmBaseUrl()` in priority order: **`AYIN_MODEL_URL`
 > systemd unit, a CI file — has to name `AYIN_MODEL_URL`.
 
 Transport details: retries on transient errors, a long timeout (coder models can think for minutes),
-and image attach for vision turns. A `look` image rides exactly one call, on the NEWEST message: Ollama attaches it to the last message; the OpenAI-compatible provider (`openAiMessages`) appends a user message carrying it when the call ends in tool results, instead of the operator's request rounds back. The receipt tells the model to write down what it sees before its next tool call (`check:vision`).
+and image attach for vision turns. `look` says so when a picture was shrunk below 60 %: layout can be judged, text cannot. A `look` image rides exactly one call, on the NEWEST message: Ollama attaches it to the last message; the OpenAI-compatible provider (`openAiMessages`) appends a user message carrying it when the call ends in tool results, instead of the operator's request rounds back. The receipt tells the model to write down what it sees before its next tool call (`check:vision`).
 
 **Thinking is decided per call, never globally.** `think: true` is sent only on a call whose caller
 passed a reason (`LlmChatOptions.think`, a `ThinkReason`); everything else omits the field, which the
@@ -1001,6 +1001,8 @@ So a **TUI turn starts as chat**:
   turn became a task and change back with the next message, at character 318 of the prompt, so the model
   re-read the whole conversation twice a turn: 1 to 1.4 min each time at 60k tokens.
 - `finish` called with no task open is shown as an ordinary reply.
+- A question asked before the work is answered before the work (`modeChat.txt`). Told "before you touch code, tell
+  me…", the model opened a task and started.
 
 The turn becomes a **task**, where all the guards apply and `modeTask.txt` (the finish contract) holds, in any
 of the ways below. A conversation gets the contract where it is new text: as the result of `start_task`, or in

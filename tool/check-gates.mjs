@@ -1063,6 +1063,13 @@ console.log('\nnaama: authoring a design as structured facts');
 // "here is my plan for the remaining six types". Measured: a 9-type assembly returned 3 types and a
 // to-do list at round 16 of 1000. The model now declares intent with one character, and the harness
 // CHECKS it — which is what makes this a protocol rather than a request.
+console.log('\nlook says when a picture arrived too small to read');
+{
+  const { shrunkNote } = await import(`file://${join(DIST, 'tools', 'defs', 'look.js')}`);
+  ok(/shrunk to 25%/.test(shrunkNote('1280x3575', '321x896')), 'a full-page screenshot at a quarter of its size is good for layout only');
+  ok(shrunkNote('390x844', '390x844') === '' && shrunkNote('1280x860', '896x602') === '', 'one screen arrives readable, and nothing is said');
+}
+
 console.log('\nchat or task: a TUI turn is a conversation until it becomes a task');
 {
   const modes = await import(`file://${join(DIST, 'modes.js')}`);
@@ -1115,6 +1122,7 @@ console.log('\nchat or task: a TUI turn is a conversation until it becomes a tas
   ok(/result = `\$\{result\}\\n\\n\$\{taskContract\(\)\}`/.test(readFileSync(join(DIST, '..', 'src', 'agent', 'dispatch.ts'), 'utf-8')), 'and one the model starts gets it as the result of start_task');
   const chat = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'modeChat.txt'), 'utf-8');
   ok(/start_task\(goal\)/.test(chat) && !/ENDS ONLY WHEN/.test(chat), 'the chat prompt names the door, not the finish contract');
+  ok(/ask you something before the work, answer it and stop/.test(chat), 'a question asked before the work is answered before the work');
   const turnSrc = readFileSync(join(DIST, '..', 'src', 'agent', 'turn.ts'), 'utf-8');
   const known = turnSrc.indexOf('await refreshActiveModel()');
   ok(known > 0 && known < turnSrc.indexOf('buildMessages(round'), 'the model is known before the first prompt is built for it');

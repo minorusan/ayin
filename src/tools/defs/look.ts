@@ -22,6 +22,20 @@ import { isImagePath, preprocessImage, addPendingImage } from '../../image.js';
  */
 const MAX_BYTES = 12 * 1024 * 1024;
 
+/**
+ * Below this scale the text of an ordinary page cannot be read. Measured: a full-page screenshot went from
+ * 1280x3575 to 321x896, was judged "renders well", and had raw `**` markers in its largest paragraph.
+ */
+const READABLE_SCALE = 0.6;
+
+/** What a shrunk picture can and cannot show, or '' when it arrived close to its own size. */
+export function shrunkNote(origDims: string, outDims: string): string {
+  const [from, to] = [origDims, outDims].map((d) => Number(/^\d+/.exec(d)?.[0]));
+  if (!from || !to || to / from >= READABLE_SCALE) return '';
+  return `It was shrunk to ${Math.round((100 * to) / from)}%: you can judge the layout, not the text or the details. `
+    + 'For those, capture one screen at a time (or crop) and look at that. ';
+}
+
 export const tool: Tool = {
   name: 'look',
   icon: '👁',
@@ -80,6 +94,7 @@ export const tool: Tool = {
       c.resource('outBytes', img.outBytes);
       c.set('format', img.format);
       return `Attached ${raw} (${img.origDims} → ${img.outDims}, ${img.format}, ${(img.outBytes / 1024).toFixed(0)} KB). `
+        + shrunkNote(img.origDims, img.outDims)
         + `It travels with your next message only — later calls will not have it — so say what you expected, `
         + `then write down what it shows before you call anything else.`;
     } catch (err) {
