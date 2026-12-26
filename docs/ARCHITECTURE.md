@@ -59,7 +59,8 @@ reads a FAILED `str_replace` / `write_file` / `prefab_edit` (measured: thinking 
 114 s and 13k characters to decide to re-read files already grepped, so a success does not think). Greps, reads, tool follow-ups and every
 sub-call (explore, QA, triage, summaries) do not think. A dialect can ask for more: `thinksOnToolRounds`
 (qwen4) thinks on every round that declares tools, because with thinking off a third of its replies were
-prose with no call. A tool round whose reply was all thinking (the endpoint's reply cap is shared with
+prose with no call; so does glimmer 1.5, whose template puts the thinking level right after the tool list, so
+that switching it re-read the whole conversation twice per message (36 s and 40 s at 36k tokens). A tool round whose reply was all thinking (the endpoint's reply cap is shared with
 it) is followed by one round that does not think, whatever the reason. The forced-tool-call route
 (`/v1/chat/completions`) cannot think, so a thinking round skips it.
 

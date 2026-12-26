@@ -1063,6 +1063,13 @@ console.log('\nnaama: authoring a design as structured facts');
 // "here is my plan for the remaining six types". Measured: a 9-type assembly returned 3 types and a
 // to-do list at round 16 of 1000. The model now declares intent with one character, and the harness
 // CHECKS it — which is what makes this a protocol rather than a request.
+console.log('\nthinking does not move the cached prefix');
+{
+  const { GlimmerDialect } = await import(`file://${join(DIST, 'llm', 'dialects', 'glimmer.js')}`);
+  const g = new GlimmerDialect();
+  ok(g.thinksOnToolRounds('muse-glimmer-1.5:30b') && !g.thinksOnToolRounds('muse-glimmer:30b'), 'glimmer 1.5 thinks on every tool round: its template puts the switch ahead of the conversation');
+}
+
 console.log('\nlook says when a picture arrived too small to read');
 {
   const { shrunkNote } = await import(`file://${join(DIST, 'tools', 'defs', 'look.js')}`);

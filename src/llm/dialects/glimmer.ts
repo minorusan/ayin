@@ -86,6 +86,11 @@ export class GlimmerDialect implements ModelDialect {
   get requiresNativeTools(): boolean { return /glimmer-1\.5/i.test(this.servedModel); }
   /** 1.0 stays on ATEM text: native was measured failing on it, and not measured again since. */
   get rejectsNativeTools(): boolean { return !this.requiresNativeTools; }
+  /**
+   * 1.5 renders the thinking level right after the tool list, ahead of the conversation, so a round that
+   * switches it re-reads everything: twice per message when only the first round of a turn thinks.
+   */
+  thinksOnToolRounds(modelId: string): boolean { return /glimmer-1\.5/i.test(modelId); }
 
   matches(modelId: string): boolean {
     this.servedModel = modelId;
