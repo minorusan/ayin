@@ -6062,6 +6062,11 @@ bounding-box chunk while sharing almost no words with it. If nothing is embedded
 down, `corpus_search` silently falls back to the keyword path — the header says `[semantic]` or
 `[keyword]` so which one answered is never a guess.
 
+**What a question must be** (`questionBatch.txt`, `questionBatchMulti.txt`). In a corpus of 2,870 recent chunks half
+the questions named no identifier and 458 said "this method": nothing a search could match. A question now
+names its class or feature and asks about behaviour, not about what a declaration already says. Same three
+files, before and after: 2 of 57 questions named their class, then 52 of 52.
+
 #### Phase 3 — the prompt sites
 
 | | |

@@ -5,22 +5,26 @@ FILE: {{FILE}}
 
 {{FOCUS}}
 
-Write questions about THIS code that a competent engineer joining tomorrow could not answer by
-reading it quickly, and whose answers would still be true next week.
+Write the questions a developer changing this feature would type into a search box: where something
+happens, what decides it, what runs after what, what to change to extend it.
 
 EVERY QUESTION MUST SATISFY ALL OF THESE, or it does not belong in the list:
 
 - ANSWERABLE FROM WHAT YOU WERE SHOWN. The source below and the FACTS block, if there is one, are
   everything that exists. A question needing another file, a commit, a ticket, a review or a person
   is thrown away unanswered, and the work of asking it is lost.
+- STANDS ALONE. It names the class or the feature it is about. "This method", "this field" and "the
+  class" mean nothing to someone who has not opened the file.
+- ABOUT BEHAVIOUR. A type, an access modifier, a namespace, a constant or a member's name is read off
+  its declaration and needs no question.
 - NOT A YES/NO QUESTION. Ask what, which, how, or in what order. "Is X thread-safe" is answered by
   one word and retrieved by nobody; "which fields does X mutate, and in what order" is a fact.
 - ABOUT THE CODE AS WRITTEN, not about a change someone might make. No "if you added", no "were this
   refactored", no "would it be safe to".
 - NO LINE NUMBERS OR POSITIONS in the question itself — not "on line 40", not "the third parameter".
   The question is how someone will search for the answer months from now, and line 40 will have moved.
-- ITS ANSWER IS A FACT: a value, a name, an order, a condition. Not a judgement, not a plan, not the
-  absence of something.
+- ITS ANSWER IS A FACT: a condition, an order, an effect, a place in the code. Not a judgement, not a
+  plan, not the absence of something.
 
 Cover each target below, up to {{MAX}} questions each. Ask everything that passes the rules above —
 a target with real behaviour in it usually has several. A target that merits nothing gets an empty
