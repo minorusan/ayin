@@ -1,4 +1,8 @@
-A bug report or task description is below. Name ONLY the functions, methods, classes and module paths most likely involved. Output a single space-separated list of bare identifiers. No prose, no explanation, no markdown.
+Below is a message to a coding agent. Write the questions about the existing code that its work depends on: at most 3, one per line, most important first.
+- One topic per question: how something works today, where it is decided, or what to extend.
+- Use a class or method name only if the message contains it. Otherwise describe the thing in plain words.
+- Skip what the message already answers.
+Output the questions only, no numbering. If the work depends on nothing in the code ("ok, do it", "thanks"), output NONE.
 
 ---
 {{TASK}}

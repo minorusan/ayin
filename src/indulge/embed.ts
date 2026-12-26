@@ -21,7 +21,7 @@
  * the field, domains narrow it again, and cosine only ever ranks what survives.
  */
 
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { getConfigString } from '../prompts.js';
 import { llmBaseUrl } from '../connection.js';
@@ -237,9 +237,15 @@ export async function embedQuery(text: string, model = embedModel()): Promise<nu
 
 const vectorsPath = (store: IndulgeStore): string => join(store.dir, 'vectors.jsonl');
 
+let loaded: { key: string; vectors: VectorRecord[] } | null = null;
+
 export function loadVectors(store: IndulgeStore): VectorRecord[] {
   const path = vectorsPath(store);
   if (!existsSync(path)) return [];
+  // One corpus is kept in memory until its file changes: parsing 175 MB took 2 seconds of every search.
+  const at = statSync(path);
+  const key = `${path} ${at.size} ${at.mtimeMs}`;
+  if (loaded?.key === key) return loaded.vectors;
   const out: VectorRecord[] = [];
   for (const line of readFileSync(path, 'utf-8').split('\n')) {
     if (!line.trim()) continue;
@@ -249,8 +255,9 @@ export function loadVectors(store: IndulgeStore): VectorRecord[] {
     } catch { /* torn line — same as every other JSONL here */ }
   }
   // Last write wins, so a re-embed supersedes rather than duplicating.
-  const byId = new Map(out.map((v) => [v.chunkId, v]));
-  return [...byId.values()];
+  const vectors = [...new Map(out.map((v) => [v.chunkId, v])).values()];
+  loaded = { key, vectors };
+  return vectors;
 }
 
 export interface EmbedReport {

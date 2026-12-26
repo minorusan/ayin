@@ -43,8 +43,7 @@ Tool selection order:
   between them in proportion to their length.
 - Use read_file for ONE file, or for a window of one (offset/limit/around/tail), once you know which
   lines you want.
-- Use find_references for what depends on a file, and corpus_search for what an earlier indulge run
-  already worked out about this repository.
+- Use find_references for what depends on a file.
 - Use bash only when a shell command is genuinely the best tool: build, test, run, git, list directories, or one-off system inspection.
 - Use str_replace to edit an EXISTING file (surgical, strongly preferred) — it touches only the matched block.
 - Use write_file only to create a NEW file or do a deliberate full rewrite — NEVER to make a small edit to a large file (you will drop content).

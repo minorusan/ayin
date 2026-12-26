@@ -18,6 +18,7 @@ import type { Tool } from './tools/base.js';
 import { ensureToolRuntime } from './tool-wiring.js';
 import { discoverTools, extraToolDirs } from './tools/loader.js';
 import { isUnityProject } from './indulge/attributors/unity.js';
+import { corpusSummary } from './indulge/inject.js';
 import { activeContextTokens, toolCallInstructions, toolMode } from './llm/manager.js';
 
 export { cancelActiveToolExecution } from './tools/lib.js';
@@ -355,7 +356,15 @@ function projectBlock(): string {
   const here = projectKinds();
   const blocks: string[] = [];
   if (here.has('unity')) blocks.push(getPrompt('projectUnity'));
+  const corpus = corpusHere();
+  if (corpus) blocks.push(getPrompt('projectCorpus', { NOTES: String(corpus.notes), DOMAINS: corpus.domains.join(', ') }));
   return blocks.length ? `\n${blocks.join('\n\n')}\n` : '';
+}
+
+/** Read once per process: the system prompt must keep the same bytes all session. */
+let corpusFound: ReturnType<typeof corpusSummary> | undefined;
+function corpusHere(): ReturnType<typeof corpusSummary> {
+  return corpusFound === undefined ? (corpusFound = corpusSummary(CWD)) : corpusFound;
 }
 
 /** What a task holds the turn to. Headless reads it in the system prompt; a conversation when it starts one. */

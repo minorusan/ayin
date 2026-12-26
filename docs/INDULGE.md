@@ -84,6 +84,11 @@ two domains nearest the query. It dropped right answers before they were ranked:
 top 8 notes held 36% of the needed facts with it and 54% without, seven questions better and none worse. The
 same questions set the tool's default of 8 results: 3 held 40%.
 
+**One question per topic.** A message to the agent is turned into up to three questions before the lookup. It
+used to become one list of guessed identifiers: a real message on five topics got eight notes, four of them on
+the same unrelated popup. The system prompt also says that a corpus exists and what it covers; before that the
+agent never called `corpus_search` in a session of 142 tool calls.
+
 The embedding model is not a chat model — `nomic-embed-text` is ~270 MB against gemma's 15+ GB, runs
 on CPU in milliseconds, and takes no GPU authority. **A vector is only comparable to vectors from the
 same model**: mismatched dimensions crash (lucky), matching dimensions produce confident garbage
@@ -140,8 +145,13 @@ because `dev` and `release` carry meaning a sha never will:
 [corpus] answered 2026-08-14 on dev — cited files unchanged
 [corpus · STALE] answered 2026-08-14 on dev · src/Match.cs +12 −3 since · line refs as of then
 [corpus · STALE] answered 2026-08-14 on dev · src/Match.cs has uncommitted changes
-[corpus · DIVERGENT] answered 2026-08-14 on other-branch, not in your current history
+[corpus · DIVERGENT] answered 2026-08-14 on other-branch · src/Match.cs +12 −3 · not in your current history
 ```
+
+The bytes decide first: a note written on another branch about files that are identical in this checkout is
+`cited files unchanged`. It used to be DIVERGENT, and sessions re-read all the code it had already described.
+The line under the notes follows the label: unchanged means build on it and open the file only for what it
+leaves out or before an edit; any other label means check the code first.
 
 Staleness is **chunk-level**, not per-citation: chunks describe interconnected things, so one moved
 file undermines the claim, not part of it. The label still names which file moved.

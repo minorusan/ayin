@@ -1,0 +1,5 @@
+This repository has a corpus: {{NOTES}} answered questions about its code, each citing file and lines. It covers: {{DOMAINS}}.
+- How something works, where it is decided, what to extend or copy: call corpus_search before explore,
+  grep or a read. One full question per call; put the calls for separate unknowns in one reply.
+- Open the code for what the answers leave out, and for lines you will edit.
+- An exact name or string: grep.

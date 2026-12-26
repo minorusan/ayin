@@ -859,7 +859,10 @@ ok(ST.assessChunk(G2, twoFiles).state === 'stale', 'one stale citation makes the
 gsh('git checkout -q dev && git checkout -q -b other && git commit -q --allow-empty -m other');
 const otherSha = gsh('git rev-parse HEAD');
 gsh('git checkout -q dev');
-const divergent = ST.assessChunk(G2, { ...mkChunk(), branch: 'other', commit: otherSha });
+const same = { ...mkChunk(), branch: 'other', commit: otherSha };
+ok(ST.assessChunk(G2, same).state === 'fresh',
+  'a note from another branch about files identical here is current', ST.assessChunk(G2, same).label);
+const divergent = ST.assessChunk(G2, { ...same, citations: same.citations.map((c) => ({ ...c, sha: 'deadbeef' })) });
 ok(divergent.state === 'divergent' && /not in your current history/.test(divergent.label),
   'a chunk from a branch you are not standing on is DIVERGENT, not merely stale', divergent.label);
 
@@ -974,7 +977,7 @@ ok(/src\/x.ts:2-2/.test(block), 'the citation is shown so the agent can go and c
 ok(INJ.domainsOf({ domains: ['a', 'b'] }).length === 2, 'a chunk can belong to several domains');
 ok(INJ.domainsOf({ domain: 'legacy' })[0] === 'legacy',
   'a chunk written before domains[] still reports its single domain');
-ok(/not the code/.test(block), 'the block says plainly that these are notes, not the source');
+ok(/build on it/.test(block) && /against the code first/.test(block), 'the block says which notes to build on and which to check');
 ok(INJ.corpusBlockFor(IR, 'src/never-mentioned.ts') === null, 'a file with no chunks injects nothing');
 ok(/src\/x\.ts — \d+ answered/.test(INJ.corpusNotesForFiles(IR, ['src/x.ts'])), 'a search that found the file carries its note');
 ok(INJ.corpusNotesForFiles(IR, [join(IR, 'src/x.ts')]) === INJ.corpusNotesForFiles(IR, ['src/x.ts']),
@@ -1149,6 +1152,16 @@ ok(await INJ.corpusForPrompt(join(TMP, 'no-corpus-repo'), 'what does the widget 
   'no corpus means no block, not an apology injected into the prompt');
 ok((await INJ.corpusForPrompt(IR, 'what is beta in this file')) !== null,
   'a real question does retrieve');
+
+ok(INJ.readQuestions('1. How does A load?\n- Where is B decided?\nok\n\nWhat calls C at start?\nWhat about a fourth one?').join('|')
+  === 'How does A load?|Where is B decided?|What calls C at start?', 'a message is looked up as up to three questions, one per topic');
+ok(INJ.readQuestions(' NONE.\n') === null, 'and as nothing at all when it asks nothing of the code');
+{
+  const shown = new Set();
+  const one = await INJ.corpusSearch(IR, 'beta', 3, shown), two = await INJ.corpusSearch(IR, 'beta', 3, shown);
+  ok(shown.size > 0 && /^\d+ of/.test(one) && !/^\d+ of/.test(two), 'a note shown for one question is not shown again for the next');
+  ok(INJ.corpusSummary(IR).notes > 0 && INJ.corpusSummary(join(TMP, 'no-corpus-repo')) === null, 'the system prompt hears of a corpus only where there is one');
+}
 
 INJ.setPendingCorpus('BLOCK');
 ok(INJ.pendingCorpus() === 'BLOCK', 'the block survives being read — a turn spans many rounds');

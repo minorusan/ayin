@@ -13,7 +13,7 @@
  *     [corpus] answered 2026-08-14 on dev — cited files unchanged
  *     [corpus · STALE] answered 2026-08-14 on dev · src/Match.cs +12 −3 since · line refs as of then
  *     [corpus · STALE] answered 2026-08-14 on dev · src/Match.cs has uncommitted changes
- *     [corpus · DIVERGENT] answered 2026-08-14 on other-branch, not in your current history
+ *     [corpus · DIVERGENT] answered 2026-08-14 on other-branch · src/Match.cs +12 −3 · not in your current history
  *
  * **The label leads with the BRANCH, not the sha.** `dev` and `release` carry meaning a hash never
  * will; making an agent resolve a sha to a branch name is a tool call spent learning nothing. The
@@ -109,11 +109,8 @@ export function onDisk(repoPath: string): (c: Chunk) => boolean {
   });
 }
 
-/**
- * How many chunks cite a file whose bytes are different here, or gone. Each file is hashed once and git is
- * never asked: assessing 5,500 chunks one by one took two minutes, nearly all of it starting git.
- */
-export function countChanged(repoPath: string, chunks: Chunk[]): number {
+/** Does a chunk cite a file whose bytes are different here, or gone? Each file is hashed once; git is never asked. */
+export function changedSince(repoPath: string): (c: Chunk) => boolean {
   const shas = new Map<string, string>();
   const shaOf = (file: string): string => {
     let sha = shas.get(file);
@@ -123,7 +120,12 @@ export function countChanged(repoPath: string, chunks: Chunk[]): number {
     }
     return sha;
   };
-  return chunks.filter((k) => k.citations.some((c) => shaOf(join(citationBase(repoPath, c), c.path)) !== c.sha)).length;
+  return (k) => k.citations.some((c) => shaOf(join(citationBase(repoPath, c), c.path)) !== c.sha);
+}
+
+/** How many chunks that is. Assessing 5,500 of them one by one took two minutes, nearly all of it starting git. */
+export function countChanged(repoPath: string, chunks: Chunk[]): number {
+  return chunks.filter(changedSince(repoPath)).length;
 }
 
 /**
@@ -178,13 +180,8 @@ export function assessChunk(repoPath: string, chunk: Chunk): Staleness {
   }
 
   if (changed.length === 0) {
-    // Fresh bytes, but the chunk may still come from a line of development you are not on.
-    if (chunk.commit && isAncestor(repoPath, chunk.commit) === false) {
-      return {
-        state: 'divergent', changed: [], gone: [], uncommitted: false,
-        label: `[corpus · DIVERGENT] ${when}, which is not in your current history`,
-      };
-    }
+    // The bytes decide. A note written on another branch about code that is identical here is current, and
+    // marking it as from elsewhere made sessions re-read all of it.
     return { state: 'fresh', changed: [], gone: [], uncommitted: false, label: `[corpus] ${when} — cited files unchanged` };
   }
 

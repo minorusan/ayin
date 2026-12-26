@@ -31,8 +31,19 @@ import { isCorpusInjection } from '../modes.js';
 import { chunksByIds, embedQueryFor, embedStats, hasUsableVectors, loadVectors, vectorSearch, liveVectors, QUERY_TIMEOUT_MS } from './embed.js';
 import { buildLexicon, canGate, lookupNames, type NameHit } from './lexicon.js';
 import { rerank, rerankCandidates, rerankEnabled, rerankFloor } from './rerank.js';
-import { assessChunk, onDisk } from './staleness.js';
+import { assessChunk, changedSince, onDisk } from './staleness.js';
 import { citeLabel, openStore, type Chunk } from './store.js';
+
+/** How many notes this repository's corpus holds and what about, for the system prompt. Null without a corpus. */
+export function corpusSummary(repoPath: string): { notes: number; domains: string[] } | null {
+  const store = openStore(repoPath);
+  if (!store.exists()) return null;
+  const chunks = store.chunks();
+  if (!chunks.length) return null;
+  const counts = new Map<string, number>();
+  for (const d of chunks.flatMap(domainsOf)) counts.set(d, (counts.get(d) ?? 0) + 1);
+  return { notes: chunks.length, domains: [...counts].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([d]) => d) };
+}
 
 /** Two is a nudge; five is a briefing nobody asked for. */
 const MAX_CHUNKS = 2;
@@ -46,6 +57,13 @@ export function domainsOf(chunk: Chunk): string[] {
   if (Array.isArray(chunk.domains) && chunk.domains.length) return chunk.domains;
   return chunk.domain ? [chunk.domain] : [];
 }
+
+/**
+ * "Verify anything you act on" stood under every note, including ones just compared with the code and found
+ * unchanged, so a session given the answer opened the same files to find it again.
+ */
+const HOW_FAR_TO_TRUST = 'A note marked "cited files unchanged" describes the code as it is now: build on it, and open '
+  + 'the file for what the note leaves out or before editing it. Check any other note against the code first.';
 
 /** How many of a chunk's cited lines fall inside the range actually being read. */
 function overlapWith(chunk: Chunk, file: string, range?: LineRange): number {
@@ -115,17 +133,16 @@ export function corpusNotesForFiles(repoPath: string, files: string[]): string {
 function corpusNotesForFilesInner(repoPath: string, files: string[]): string {
   if (!isCorpusInjection() || files.length === 0) return '';
   const out: string[] = [];
+  const present = onDisk(repoPath);
   for (const found of files.slice(0, SEARCH_NOTE_FILES)) {
     // Chunks are keyed by repo-relative path; grep reports whatever form its `path` was given in, and the
     // agent is told to use absolute ones — so every note was looked up by a key that cannot exist.
     const file = relative(repoPath, resolve(repoPath, found));
     const all = chunksForFile(repoPath, file);
     if (all.length === 0) continue;
-    const usable = all
-      .map((c) => ({ chunk: c, state: assessChunk(repoPath, c) }))
-      .filter((a) => a.state.state !== 'missing');
+    const usable = all.filter(present);
     if (usable.length === 0) continue;
-    const { chunk } = usable[0];
+    const chunk = usable[0];
     const answer = chunk.answer.length > MAX_ANSWER_CHARS
       ? `${chunk.answer.slice(0, MAX_ANSWER_CHARS)}…`
       : chunk.answer;
@@ -151,25 +168,23 @@ function corpusBlockForInner(repoPath: string, file: string, range?: LineRange):
   const all = chunksForFile(repoPath, file, range);
   if (all.length === 0) return null;
 
-  const assessed = all.map((c) => ({ chunk: c, state: assessChunk(repoPath, c) }));
   // A chunk whose cited file is gone entirely tells the agent nothing it cannot see for itself.
-  const usable = assessed.filter((a) => a.state.state !== 'missing');
+  const usable = all.filter(onDisk(repoPath));
   if (usable.length === 0) return null;
 
   // Freshness breaks ties only — it must not drag an unrelated fresh chunk above the one that
-  // cites the lines on screen. Overlap already ordered them; keep that order among equals.
-  const rank = { fresh: 0, stale: 1, divergent: 2, missing: 3 };
-  usable.sort((a, b) => {
-    const ov = overlapWith(b.chunk, file, range) - overlapWith(a.chunk, file, range);
-    if (ov !== 0) return ov;
-    return rank[a.state.state] - rank[b.state.state];
-  });
+  // cites the lines on screen. Bytes decide it here; the full label asks git, so only the notes shown get one
+  // (95 notes on one file took 3 seconds).
+  const moved = changedSince(repoPath);
+  const rank = new Map(usable.map((c) => [c, { overlap: overlapWith(c, file, range), moved: Number(moved(c)) }]));
+  usable.sort((a, b) => rank.get(b)!.overlap - rank.get(a)!.overlap || rank.get(a)!.moved - rank.get(b)!.moved);
 
   // A four-line peek should not come back with 2.7 KB of notes attached.
   const budget = range && (range.endLine - range.startLine + 1) <= NARROW_READ_LINES ? 1 : MAX_CHUNKS;
 
   const lines: string[] = ['', `--- what indulge already knows about ${file} (${usable.length} answered) ---`];
-  for (const { chunk, state } of usable.slice(0, budget)) {
+  for (const chunk of usable.slice(0, budget)) {
+    const state = assessChunk(repoPath, chunk);
     const answer = chunk.answer.length > MAX_ANSWER_CHARS
       ? `${chunk.answer.slice(0, MAX_ANSWER_CHARS)}…`
       : chunk.answer;
@@ -184,7 +199,7 @@ function corpusBlockForInner(repoPath: string, file: string, range?: LineRange):
     lines.push(`(${usable.length - budget} more answered question(s) about this file — ask corpus_search for them.)`);
   }
   lines.push('');
-  lines.push('These are notes from an earlier pass, not the code. Verify anything you act on.');
+  lines.push(HOW_FAR_TO_TRUST);
   return lines.join('\n');
 }
 
@@ -227,11 +242,12 @@ function coverageNote(chunks: Array<{ domains?: string[]; domain?: string }>): s
     + `this repository.`;
 }
 
-export async function corpusSearch(repoPath: string, query: string, limit = 3): Promise<string> {
-  return tracedAsync('rag.search', { query: query.slice(0, 200), limit }, () => corpusSearchInner(repoPath, query, limit), searchMeasure);
+/** `shown` holds the notes earlier lookups of the same turn returned: they are skipped, and these are added. */
+export async function corpusSearch(repoPath: string, query: string, limit = 3, shown = new Set<string>()): Promise<string> {
+  return tracedAsync('rag.search', { query: query.slice(0, 200), limit }, () => corpusSearchInner(repoPath, query, limit, shown), searchMeasure);
 }
 
-async function corpusSearchInner(repoPath: string, query: string, limit = 3): Promise<string> {
+async function corpusSearchInner(repoPath: string, query: string, limit: number, shown: Set<string>): Promise<string> {
   const store = openStore(repoPath);
   if (!store.exists()) {
     return 'No corpus for this repo yet — nothing has been indexed, which says nothing about the '
@@ -251,7 +267,7 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
   // hands the agent something already judged not worth reading.
   // A note on a deleted file is history. Ranked with the rest it took slots from notes on code that exists
   // (a third of one corpus, built on other branches), so it is searched only when nothing else is left.
-  const kept = store.chunks().filter((c) => c.qa?.verdict !== 'reject');
+  const kept = store.chunks().filter((c) => c.qa?.verdict !== 'reject' && !shown.has(c.chunkId));
   const here = kept.filter(onDisk(repoPath));
   const all = here.length ? here : kept;
   const named = lookupNames(buildLexicon(all), query);
@@ -295,12 +311,12 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
       if (hits.length) {
         const ordered = chunksByIds(all, hits.map((h) => h.chunkId));
         if (!rerankEnabled()) {
-          return render(repoPath, store, ordered.slice(0, limit), query, named, 'semantic');
+          return render(repoPath, store, shown, ordered.slice(0, limit), query, named, 'semantic');
         }
         const scored = await rerank(query, ordered.map((c) => `${c.question}\n\n${c.answer}`));
         // Fails open: no reranker, no reordering, and cosine's order stands.
         if (!scored.length) {
-          return render(repoPath, store, ordered.slice(0, limit), query, named, 'semantic');
+          return render(repoPath, store, shown, ordered.slice(0, limit), query, named, 'semantic');
         }
         const floor = rerankFloor();
         const kept = scored.filter((h) => h.score >= floor).slice(0, limit);
@@ -370,7 +386,7 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
         // literal pass — rendering an EMPTY `kept` here printed "0 of 921 chunk(s) match [semantic]",
         // which is the shape of an answer wrapped around nothing.
         if (kept.length) {
-          return render(repoPath, store, kept.map((h) => ordered[h.index]), query, named, 'semantic');
+          return render(repoPath, store, shown, kept.map((h) => ordered[h.index]), query, named, 'semantic');
         }
       }
     } catch (e) {
@@ -413,18 +429,19 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
   const why = belowFloor
     ? 'nothing cleared the semantic floor, so these are LITERAL matches on the words you used'
     : vectorNote;
-  const body = render(repoPath, store, scored.map((s2) => s2.chunk), query, named, 'keyword', why);
+  const body = render(repoPath, store, shown, scored.map((s2) => s2.chunk), query, named, 'keyword', why);
   return belowFloor ? `${belowFloor}\n${body}` : body;
 }
 
 /** One rendering for both passes — the agent should not be able to tell which found the chunk. */
 function render(
-  repoPath: string, store: ReturnType<typeof openStore>, chunks: Chunk[],
+  repoPath: string, store: ReturnType<typeof openStore>, shown: Set<string>, chunks: Chunk[],
   query: string, named: NameHit[], how: 'semantic' | 'keyword', why?: string,
 ): string {
   // Only names that actually decided the result are named. Reporting a weak fuzzy hit as "matched
   // on: pathPoints" when the answer came from semantics tells the agent something untrue about why
   // it is looking at this chunk.
+  for (const c of chunks) shown.add(c.chunkId);
   const matchedNames = named.filter((n) => n.score >= 0.9).slice(0, 3).map((n) => n.handle.raw).join(', ');
   const out: string[] = [
     `${chunks.length} of ${store.totals().chunks} chunk(s) match "${query}" [${how}]`
@@ -459,8 +476,8 @@ function render(
   }
   out.push('');
   out.push(gone.length
-    ? `Notes from an earlier pass, not the code — and ${gone.length} of them describe files that are gone. Verify anything you act on.`
-    : 'Notes from an earlier pass, not the code. Verify anything you act on.');
+    ? `${gone.length} of these notes describe files that are gone. ${HOW_FAR_TO_TRUST}`
+    : HOW_FAR_TO_TRUST);
   return out.join('\n');
 }
 
@@ -506,31 +523,29 @@ export function promptStatesTask(prompt: string, nth: number): boolean {
   return nth === 1 || prompt.trim().length >= TASK_PROMPT_CHARS;
 }
 
+/** A message asks about several things; more lookups than this is a briefing. */
+const MAX_QUESTIONS = 3;
+/** Notes per question when there are several. One question alone gets PROMPT_INJECT_LIMIT. */
+const NOTES_PER_QUESTION = 3;
+
+/** The questions in a reply, one per line. Null when it says NONE. */
+export function readQuestions(said: string): string[] | null {
+  if (/^\W*NONE\W*$/.test(said)) return null;
+  return said.split('\n').map((l) => l.replace(/^\s*(?:[-*]|\d+[.)])\s*/, '').trim())
+    .filter((l) => l.split(/\s+/).length > 2 && l.length <= 300).slice(0, MAX_QUESTIONS);
+}
+
 /**
- * ASK THE MODEL WHAT TO SEARCH FOR, THEN SEARCH. Measured over 20 real runs against the
- * files the real fix touches:
+ * ASK THE MODEL WHAT TO LOOK UP, THEN LOOK UP EACH THING ON ITS OWN.
  *
- *                     raw issue text     model-written query
- *     recall@2            2/20  10%           7/20  35%
- *     recall@5            2/20  10%           9/20  45%
- *     recall@10           4/20  20%          11/20  55%
- *     recall@20           6/20  30%          11/20  55%
+ * It used to be one query: a list of identifiers guessed from the message. Seen in a real session: a message
+ * on five topics got one lookup, four of the eight notes were about the same unrelated popup, and the guess
+ * contained class names that do not exist. Notes are stored as questions, so questions find them.
  *
- * Both curves flatten at K=20, so this was never a ranking-depth problem — the right file was not in
- * the candidate set at all. A corpus speaks in identifiers; a bug report speaks in behaviour ("inverting
- * a log axis doesn't work", "nominal scale should draw like categorical"), and the embedding of that
- * prose lands nowhere near the implementation. The raw-text hits were exactly the issues that happened
- * to quote an identifier already — `url_for`, `content-length`, a literal `\sphinxcode{` — and nothing
- * else. One short generation turns the question into the language the corpus is written in.
- *
- * One run is the case worth remembering: four failed runs, 115 rounds of grepping for
- * `sql/compiler.py` — which was IN the corpus, unreachable from the issue text, and comes back at K=5
- * once the model names `queryset union order_by SQLCompiler`.
- *
- * Fail-soft by design: if the call errors or returns nothing usable, fall back to the prompt itself,
- * which is exactly the old behaviour and still worth 10%.
+ * NONE means there is nothing to look up. Fail-soft: if the call errors or returns nothing usable, the message
+ * itself is the query.
  */
-async function identifierQuery(prompt: string): Promise<string> {
+async function lookupQuestions(prompt: string): Promise<string[]> {
   try {
     // IMPORTED LAZILY, ON PURPOSE. A top-level import of '../llm/manager.js' pulls its module
     // initialisation into every consumer of inject.ts, and `budget.ts` sizes its char budget from that
@@ -538,15 +553,15 @@ async function identifierQuery(prompt: string): Promise<string> {
     // budgeting the moment the import was added, with no behavioural change to retrieval at all.
     const { llmCall } = await import('../llm/manager.js');
     const { getPrompt } = await import('../prompts.js');
-    const said = (await llmCall(getPrompt('corpusQuery', { TASK: prompt.slice(0, QUERY_SOURCE_CHARS) }))).trim();
-    // A model that answers in prose has not given us identifiers; the raw prompt is no worse.
-    const flat = said.replace(/\s+/g, ' ').slice(0, 300);
-    if (!flat || flat.split(' ').length > 40) return prompt;
-    log('INFO', 'corpus_query_rewritten', { query: flat.slice(0, 120) });
-    return flat;
+    const said = await llmCall(getPrompt('corpusQuery', { TASK: prompt.slice(0, QUERY_SOURCE_CHARS) }));
+    const asked = readQuestions(said);
+    if (!asked) return [];
+    if (!asked.length) return [prompt];
+    log('INFO', 'corpus_questions', { questions: asked.join(' | ').slice(0, 400) });
+    return asked;
   } catch (err) {
-    log('WARN', 'corpus_query_rewrite_failed', { error: err instanceof Error ? err.message : String(err) });
-    return prompt;
+    log('WARN', 'corpus_questions_failed', { error: err instanceof Error ? err.message : String(err) });
+    return [prompt];
   }
 }
 
@@ -573,11 +588,11 @@ export async function corpusForPrompt(repoPath: string, prompt: string): Promise
   return out;
 }
 
-/** `corpusSearch` returns text; its header says `N of M chunk(s) match "q" [mode]`. */
+/** `corpusSearch` returns text; each header in it says `N of M chunk(s) match "q" [mode]`. */
 function searchMeasure(out: string): { chunks: number; chars: number; mode?: string } {
-  const m = /^(\d+) of (\d+) chunk/m.exec(out);
+  const chunks = [...out.matchAll(/^(\d+) of \d+ chunk/gm)].reduce((n, m) => n + Number(m[1]), 0);
   const mode = /\[([a-z+ -]+)\]/.exec(out)?.[1];
-  return { chunks: m ? Number(m[1]) : 0, chars: out.length, ...(mode ? { mode } : {}) };
+  return { chunks, chars: out.length, ...(mode ? { mode } : {}) };
 }
 
 /**
@@ -626,7 +641,12 @@ async function corpusForPromptInner(repoPath: string, prompt: string): Promise<s
   if (words.length < 3) return null;
   const store = openStore(repoPath);
   if (!store.exists() || store.totals().chunks === 0) return null;
-  const found = await corpusSearch(repoPath, await identifierQuery(prompt), PROMPT_INJECT_LIMIT);
-  if (/^No corpus|^Nothing in the corpus|^Query too short/.test(found)) return null;
-  return found;
+  const questions = await lookupQuestions(prompt);
+  const shown = new Set<string>();
+  const found: string[] = [];
+  for (const q of questions) {
+    const out = await corpusSearch(repoPath, q, questions.length > 1 ? NOTES_PER_QUESTION : PROMPT_INJECT_LIMIT, shown);
+    if (!/^No corpus|^Nothing in the corpus|^Query too short/.test(out)) found.push(out);
+  }
+  return found.length ? found.join('\n\n') : null;
 }

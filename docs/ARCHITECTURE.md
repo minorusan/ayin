@@ -6014,7 +6014,8 @@ Phase 2 lands). A named hit adds a flat boost above any amount of word overlap �
 KIND of evidence.
 
 Both label staleness through `assessChunk` — a pulled chunk is exactly as dangerous as a pushed one —
-and both end with a line stating these are notes from an earlier pass, not the code. `/corpus off`
+and both end with a line saying how far to trust them: a note marked "cited files unchanged" is current,
+any other is checked against the code first. `/corpus off`
 disables injection (search still works), because *"does retrieval help?"* is answered by running the
 same task with it off, not by intuition.
 
@@ -6079,7 +6080,7 @@ files, before and after: 2 of 57 questions named their class, then 52 of 52.
 A prompt is a much worse retrieval key than a file path: a large share of turns are `continue`,
 `yes`, `now the other one`, and embedding those returns noise with a confident score. The operator
 knows their intent; a cosine value guesses at it — so this is opt-in, with a prompt that states a task as the
-exception. The query is not the prompt: one call (`corpusQuery.txt`) names the identifiers to look for. Prompts under three words are skipped outright.
+exception. The query is not the prompt: one call (`corpusQuery.txt`) writes up to three questions, one per topic, and each is looked up on its own; a note is shown once. NONE means no lookup. Where a corpus exists the system prompt says so (`projectCorpus.txt`): how many notes, about what, and to ask before reading. Prompts under three words are skipped outright.
 
 The block rides in the turn's `<turn_context>` (prepended to the turn's prompt message) inside `<corpus>` —
 it changes every turn by definition, so there it is appended history and invalidates nothing, and in the per-round tail it would cost a
@@ -6398,7 +6399,7 @@ file is re-pathed for the first and re-answered for the second, where before it 
 | `stale` | re-answer the question | the answer aged, the question did not |
 | moved (was `missing`) | repair the paths, then re-assess | git resolved the rename; an identical move needs no model call |
 | still `missing` after that | retire via `qa: reject` | nothing to re-answer; reversible, and search/injection already skip rejects |
-| `divergent` | leave it, count it | it is not wrong, it is from another line of history |
+| `divergent` | leave it, count it | its files differ here, and it is from another line of history |
 | uncommitted | skip, and name the files | a chunk written against a dirty tree describes a moment |
 
 `--dry-run` composes with it and spends nothing, `--max-questions` caps a run, and an unconditional
