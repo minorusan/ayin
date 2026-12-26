@@ -1,0 +1,2 @@
+The user declined this {{TOOL}} call. It did not run.
+Reply to them now, without another call: say in a sentence or two what you wanted it for, and ask what you need to go on.

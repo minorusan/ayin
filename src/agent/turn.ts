@@ -7,7 +7,7 @@ import { trace, type Trace } from '../trace.js';
 import { withTransientRetry } from '../llm/transient.js';
 import { pendingCorpusStats } from '../indulge/inject.js';
 import { execSync, execFileSync } from 'node:child_process';
-import { llmChat, parseToolCalls, replyTruncated, unexecutedCallText, renderToolResult, activeModelId } from '../llm/manager.js';
+import { llmChat, parseToolCalls, replyTruncated, unexecutedCallText, renderToolResult, activeModelId, modelResolution, refreshActiveModel } from '../llm/manager.js';
 import { getAllTools } from '../tools.js';
 import { pushMessage } from '../summary.js';
 import { getTaskSpec } from '../goal.js';
@@ -46,7 +46,7 @@ import { afterLoop } from './endings.js';
 import { resetCounters } from './facts.js';
 import { resetCallLedger, SHEET_SHARE } from './ledger.js';
 import { buildMessages, markTurnPrompt } from './prompt.js';
-import { handleTextReply } from './reply.js';
+import { handleTextReply, recordReply } from './reply.js';
 import { extractCTA, detectProjectExpertise, getMaxRounds, triggerSync, runResearch } from './task.js';
 import { treeChangedFiles } from './tree.js';
 import { newTurnState, askForLastWord } from './turn-state.js';
@@ -137,6 +137,11 @@ async function runTurn(rawInput: string): Promise<void> {
   st.turnAbort = new AbortController();
   resetRuns();
   installRunTicker();
+  // THE PROMPT IS SHAPED BY THE MODEL — its dialect, its window, who declares the tools — so the model is
+  // known before the first prompt is built. A message that arrived while a session was still starting got a
+  // prompt for the fallback model: tools as text to a model that takes them natively, answered with a
+  // mangled call printed as prose.
+  if (!modelResolution().resolved) await refreshActiveModel();
   // Discovery, once. Idempotent, so every entry point can insist rather than assume.
   await loadTools();
   st.currentGoal = userInput;
@@ -304,7 +309,7 @@ async function runTurn(rawInput: string): Promise<void> {
        * enforce it ignores the request, and the no-call note still covers what comes back.
        */
       const wantsProse = turn.lostAccountAsked || st.verificationExhausted || turn.awaitingPicture
-        || turn.verifyAsked || turn.continuingReply;
+        || turn.verifyAsked || turn.continuingReply || turn.declined;
       // Thinks only when this round earned it (`turn.thinkNext`); consumed here, so the next round is
       // routine again unless something sets it.
       const think = turn.thinkNext ?? undefined;
@@ -360,6 +365,14 @@ async function runTurn(rawInput: string): Promise<void> {
         chars: String(turn.lostAccount.length), hadToolCall: String(parsed.toolCalls.length > 0),
       });
       break roundLoop;
+    }
+    // The operator said no and this is the answer to them. Any call beside it is not run: the next move is theirs.
+    if (turn.declined) {
+      const said = (parsed.text ?? '').trim();
+      if (said) { addMessage('assistant', said); recordReply(said); }
+      log('INFO', 'declined_answered', { chars: String(said.length), hadToolCall: String(parsed.toolCalls.length > 0) });
+      setAgentStatus('');
+      return;
     }
     /**
      * THE MARKER IS A SIGNAL TO THE HARNESS, NEVER TEXT FOR THE OPERATOR — so it is removed HERE, once,

@@ -28,6 +28,14 @@ import { Flow, RoundCtx, TurnState, askForLastWord, MAX_STALLED_NUDGES, REPORT_N
 import { CONSERVATIVE_CONTEXT, pushToWindow } from './window.js';
 import { rulesReviewDue, askRulesReview } from './rules-review.js';
 
+/** A reply that stands as the answer, in every record of the session: `/resume` rebuilds from these. */
+export function recordReply(text: string): void {
+  recordAnswer(text);
+  transcribeAnswer(text);
+  pushToWindow('assistant', text);
+  pushMessage('assistant', text);
+}
+
 export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flow> {
   const { userInput, maxRounds, response, parsed } = c;
   const round = turn.round;
@@ -37,10 +45,7 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
    * pushing it back is what made ayin impossible to talk to. Shown as is; the turn ends.
    */
   if (!inTask()) {
-    recordAnswer(response);
-    transcribeAnswer(response);
-    pushToWindow('assistant', response);
-    pushMessage('assistant', response);
+    recordReply(response);
     log('INFO', 'chat_reply', { round: String(round), toolsRun: String(turn.toolsRunThisTurn) });
     return finalizeAnswer(turn, c);
   }

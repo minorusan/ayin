@@ -21,6 +21,7 @@ import { log } from './log.js';
 import { HEADLESS } from './ui.js';
 import { isFullMode } from './full-mode.js';
 import { newBranchCreations } from './tools/git/branch.js';
+import { isReadOnlyShell } from './shell-readonly.js';
 
 /**
  * Skip the confirmation prompts for this SESSION.
@@ -163,7 +164,8 @@ export function shellPrefixApproves(command: string, prefixes: string[]): boolea
 export function isWhitelisted(tool: string, params: Record<string, string>): boolean {
   if (tool === 'bash') {
     if (whitelist.some((e) => e.tool === 'bash' && !e.prefix)) return true;
-    return shellPrefixApproves(params.command || '', whitelist.filter((e) => e.tool === 'bash' && e.prefix).map((e) => e.prefix!));
+    const prefixes = whitelist.filter((e) => e.tool === 'bash' && e.prefix).map((e) => e.prefix!);
+    return isReadOnlyShell(params.command || '', prefixes) || shellPrefixApproves(params.command || '', prefixes);
   }
   for (const entry of whitelist) {
     if (entry.tool !== tool) continue;
@@ -344,12 +346,4 @@ export async function checkPermission(
   }
 
   return 'allow';
-}
-
-/** A denied call as the explanation prompt sees it: every parameter whole, a write's body cut to its
- *  size (the explanation is about what the call would do, not about the content it would write). */
-export function deniedCallText(params: Record<string, string>): string {
-  return Object.entries(params)
-    .map(([k, v]) => (k === 'content' && v.length > 400 ? `${k}=<${v.length} chars>` : `${k}=${v.length > 4000 ? `${v.slice(0, 4000)}…` : v}`))
-    .join(', ');
 }

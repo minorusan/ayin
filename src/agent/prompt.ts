@@ -10,7 +10,7 @@ import { getTaskSpec } from '../goal.js';
 import { log } from '../log.js';
 import { getPrompt } from '../prompts.js';
 import { rulesBlock } from '../rules.js';
-import { isLogCoverage, isNaamah, isVerbose } from '../modes.js';
+import { inTask, isLogCoverage, isNaamah, isVerbose } from '../modes.js';
 import { pendingCorpus } from '../indulge/inject.js';
 import { guardDirective } from '../tool-guard.js';
 import { planProgressBlock } from '../plan/progress.js';
@@ -281,14 +281,19 @@ function placeTurnContext(restoredSummary: string | undefined): void {
   const prompt = msg.content.replace(/^\[sent [^\]\n]*\]\n/, '').trim();
   // The task in the user's own words (goal.ts#getTaskSpec) — never the derived paraphrase, which drops
   // the user's steps. This turn's own message follows the block verbatim, so it is cut from the spec.
-  const fullSpec = getTaskSpec();
+  //
+  // A CONVERSATION GETS NO SPEC OF ITSELF. Its earlier messages are right there in the history; repeating
+  // them on every message under "every step is a requirement" made the model re-read the chat as a document:
+  // it answered the first message's "morning" again three messages later. Only what the window lost is sent.
+  const chat = !inTask();
+  const fullSpec = getTaskSpec(chat ? (r) => conversationWindow.some((m) => m.role === 'user' && m.content.includes(r)) : undefined);
   const ownTail = fullSpec.lastIndexOf(prompt);
   const spec = (ownTail >= 0 && fullSpec.slice(ownTail + prompt.length).trim() === ''
     ? fullSpec.slice(0, ownTail).replace(/--- user message \d+ ---\s*$/, '')
     : fullSpec).trim();
-  const parts: string[] = [getPrompt('turnContext')];
-  if (spec) parts.push(`<task_spec>\n${spec}\n</task_spec>`);
-  if (st.currentGoal && !fullSpec.includes(st.currentGoal.trim())) parts.push(`Current task: ${st.currentGoal}`);
+  const parts: string[] = chat ? [] : [getPrompt('turnContext')];
+  if (spec) parts.push(chat ? `<earlier_messages>\n${spec}\n</earlier_messages>` : `<task_spec>\n${spec}\n</task_spec>`);
+  if (!chat && st.currentGoal && !fullSpec.includes(st.currentGoal.trim())) parts.push(`Current task: ${st.currentGoal}`);
   // A rolling summary carried in from a resumed session — prior context the window can't hold.
   if (restoredSummary) parts.push(`Context from earlier in this session (restored):\n${restoredSummary}`);
   // A plan produced before this turn (plan mode) — the agent's marching orders for a big request.
@@ -298,6 +303,7 @@ function placeTurnContext(restoredSummary: string | undefined): void {
   // What the corpus knows about THIS prompt — set per prompt, constant for the turn.
   const corpus = pendingCorpus();
   if (corpus) parts.push(`<corpus>\n${corpus}\n</corpus>`);
+  if (!parts.length) return;
   msg.content = `<turn_context>\n${parts.join('\n\n')}\n</turn_context>\n\n${msg.content}`;
 }
 

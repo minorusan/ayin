@@ -126,6 +126,7 @@ function normalize(text, dir) {
   for (const v of variants) s = s.split(v).join('<DIR>');
   return maskHome(s)
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?/g, '<TS>')
+    .replace(/\[sent [^\]]*\]/g, '[sent <TS>]')
     .replace(/\b\d+(\.\d+)?\s?(ms|s|m)\b/g, '<DUR>')
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, '<UUID>')
     .replace(/\b[0-9a-f]{7,40}\b/g, '<HEX>');

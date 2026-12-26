@@ -56,12 +56,15 @@ export function recordRequest(text: string): void {
 /**
  * The task as the USER stated it — what the agent works toward and what every gate judges against.
  * Empty when nothing was recorded (callers fall back to the raw current input).
+ *
+ * `known` leaves out the messages the reader already has: a conversation holds them as history.
  */
-export function getTaskSpec(): string {
+export function getTaskSpec(known: (message: string) => boolean = () => false): string {
   const parts: string[] = [];
   if (goalFromUser && goal) parts.push(`Goal (set by the user): ${goal}`);
-  if (requests.length) {
-    const [first, ...rest] = requests;
+  const asked = requests.filter((r) => !known(r));
+  if (asked.length) {
+    const [first, ...rest] = asked;
     const kept: string[] = [];
     let budget = SPEC_MAX_CHARS - first.length;
     for (let i = rest.length - 1; i >= 0 && rest[i].length <= budget; i--) {

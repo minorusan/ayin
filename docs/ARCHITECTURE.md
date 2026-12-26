@@ -570,6 +570,15 @@ dialect  ── toolCallInstructions (→ system prompt) · parse(raw) · render
   gateway forwards no tools array — and `glimmer.go` bails out of tool extraction on
   `len(p.tools) == 0` — so the markup survives into the reply text and something must read it.
 
+  **Glimmer 1.5 requires native tools** (`requiresNativeTools`, by model id). Its renderer tells the model
+  which recipients exist; with no tools declared those are `self`, `commentary` and `user`, so a call asked
+  for in prose is addressed to the user and its result returns as the user's words. Seen on one session: a
+  tool name leaked into the reply ("…searchability.bash") and no reasoning came back. `runTurn` waits for
+  the model to be known before the first prompt is built: a message that arrived while a session was starting
+  got a prompt for the fallback model, and the reply was a mangled call printed as prose.
+  The gateway in front must forward `role: "tool"`, `tool_name` and `tool_calls`: one that flattened them to
+  `user` made the model re-run a call it had the answer to in 3 of 4 probes, against 0 of 5 with them kept.
+
 - **`dialects/glm.ts`** — GLM 4.5/4.6/4.7: `<tool_call>NAME` on the opening line, then alternating
   `<arg_key>`/`<arg_value>` pairs, closed with `</tool_call>`. Taken from `zai-org/GLM-4.7-Flash`'s own
   `chat_template.jinja`, which also `tojson`s every argument — so the trained format carries
@@ -638,7 +647,7 @@ would be a second agent loop in all but name.
 **Off by default on purpose.** Prompt-declared tools work today for every model whose parser has the
 guard, and switching an install wholesale is a behaviour change rather than a bug fix. Turn it on with
 `/set resource-native-tools true` or `AYIN_RESOURCE_NATIVE_TOOLS=1` — required for `qwen3.8`, optional
-for the rest. The qwen dialect turns it on by itself for `qwen3.5`, `qwen3.8` and `qwen4`. Both halves are backwards compatible: a client that sends no `tools` gets `{content}`
+for the rest. The qwen dialect turns it on by itself for `qwen3.5`, `qwen3.8` and `qwen4`, glimmer for 1.5. Both halves are backwards compatible: a client that sends no `tools` gets `{content}`
 byte for byte as before, and a gateway that ignores the field changes nothing.
 
 #### The context window is REPORTED, never invented
@@ -751,6 +760,11 @@ build of the turn, as a `<turn_context>` block prepended to that turn's prompt m
 yet, so nothing cached moves; afterwards it is ordinary append-only history, and the system message is
 byte-identical for the whole session. `check:rules` asserts both.
 
+**In chat (`inTask()` false) there is no task spec and no framing line.** The earlier messages are already in
+the history; sent again on every message as "every step is a requirement", they made the model read the
+conversation as a document and answer its first line again (a "morning" returned three messages later). A
+message the window has lost goes in as `<earlier_messages>`; with nothing to add there is no block at all.
+
 Every user message (the turn's prompt and any message queued into a running turn) starts with
 `[sent Sun 2026-12-13 14:41 +02:00]` — and, after a gap of 10 minutes or more, `· 3 h 12 min after the previous
 message` (`agent/clock.ts`). The model has no clock; without it a resumed session reads as one continuous
@@ -838,7 +852,8 @@ whose wire format is ATEM cannot parse the XML it is handed back, and answers
 
 Native declaration exists for models whose **parser destroys the tool name** (a renderer missing the
 `len(tools) == 0` guard consumes the opening tag and emits no name). A dialect that parses its own
-model correctly gains nothing and must not pay this cost, so it sets `rejectsNativeTools` and
+model correctly gains nothing and must not pay this cost, so it sets `rejectsNativeTools` (glimmer 1.0; 1.5
+requires them, since history now goes out as structured calls and never as XML) and
 `reconcileToolMode()` downgrades the session to prompt-declared tools.
 
 **One source of truth, and it took three attempts to get right.** `provider.tools` is what the provider
@@ -6172,7 +6187,7 @@ tree knows about the internals). Design rules:
     view is `off` — with several sessions open the tab bar is the only way to tell them apart without
     switching. A shell that rewrites the title on every prompt will fight it.
 - **Session goal** (`goal.ts` + `widgets/chat.ts`): a one-line, auto-determined **direction**
-  for the session — the anti-wander anchor. On the first user message `refreshGoal()` makes one
+  for the session — the anti-wander anchor. After each user message's turn `refreshGoal()` makes one
   cheap LLM call (the `goal` prompt) that distils the user's intent into a stable one-liner;
   it is a **UI label only** — the agent does NOT see it (changed 2026-11-02). What the agent and every
   gate (plan, QA, skeptic, presenter) get instead is `getTaskSpec()`: the user's prompts **verbatim**
@@ -6188,8 +6203,8 @@ tree knows about the internals). Design rules:
   `\x1b[3m` is dropped by `attrCode`), so "cursive" is a Unicode Mathematical-Italic transform
   (`chat.ts#toItalic`) — real slant, no terminal italic support needed (caveat: copy-paste
   yields math-italic codepoints). Set/override with `/goal <text>`, clear with `/goal clear`;
-  cleared on `/resume`. The pre-loop derivation is bounded (12s) so a stalled backend can't
-  freeze turn 1 — a late result still lands via the goal subscription.
+  cleared on `/resume`. It is derived AFTER the turn, never in front of it (it used to hold every reply for
+  up to 3 s); until the first recap the label is the start of the operator's own message.
 - **Git branch in the status bar** (`git.ts` + `widgets/status.ts`): when the cwd is inside a
   git repo, the path shows the current branch — `…/parent (main)`. Read straight from
   `.git/HEAD` (handles a `.git` *file* for submodules/worktrees; detached HEAD → short sha) and
@@ -6377,7 +6392,16 @@ colors come from `theme.ts` like every other widget.
 Read-only tools (`read_file`, `read_files`, `grep`, `find_files`, `list_dir`, `web_search`, `web_fetch`, `look`, `explore`, `status`)
 are auto-allowed.
 `write_file`, `str_replace`, and `bash` prompt for approval in interactive mode (allow once /
-allow all / allow-all-with-prefix / deny). **Headless mode auto-approves** so unattended runs
+allow all / allow-all-with-prefix / deny). **A shell command that only reads does not ask**
+(`shell-readonly.ts`): every command in it is on a fixed list (`ls`, `grep`, `find`, `du`, `git log`, …) with
+options that cannot write, run a program or hang, or starts with a prefix the operator approved. Quotes are read as the shell reads them; anything the
+reader does not model (substitution, variables, comments, braces, heredocs, a redirect into a file) asks.
+
+**A "no" is answered by the agent, in the conversation.** The refused call stays in the window with
+`declined.txt` as its result, and one more round lets the model reply; that reply ends the turn
+(`turn.declined`), is recorded like any other (`recordReply`, or `/resume` would bring back the operator's side
+only), and a call beside it is not run. It used to be a separate context-free model call filling
+in a three-point form, and the refused call was in no history. **Headless mode auto-approves** so unattended runs
 can finish — see the warning in `SETUP.md`.
 
 A bash prefix approval approves *commands*, not strings that start with it (`shellPrefixApproves`): the

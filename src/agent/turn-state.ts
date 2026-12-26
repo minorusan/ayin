@@ -73,6 +73,8 @@ export function newTurnState() {
     /** The clap's last word was asked for (see `askForLastWord` below), and what came back. */
     lostAccountAsked: false,
     lostAccount: '',
+    /** The operator refused a call: the next reply answers them and ends the turn. */
+    declined: false,
     /** The diagnosis handover happens ONCE per turn — see the block that uses it. */
     pictureAsked: false,
     /** Set between asking for the picture and receiving it, so the next reply is read as the brief. */

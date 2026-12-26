@@ -27,6 +27,12 @@
  *     the prompt. `glimmer.go` bails out of tool extraction on `len(p.tools) == 0`, so the ATEM
  *     markup survives into the reply text — and something has to read it. That something is here.
  *
+ * GLIMMER 1.5 IS THE EXCEPTION, and takes native tools. Its renderer lists the recipients a turn may
+ * address: with no tools declared that is self, commentary and user, so every call ayin asked for in prose
+ * went out addressed to the USER, and every result came back as something the user said. Tool names leaked
+ * into the replies ("…with chunk counts and searchability.bash"), and reasoning came back empty. Declared,
+ * the calls have a recipient, results have the tool role, and "commentary" carries the progress notes.
+ *
  * Without it Glimmer resolves to the gemma DEFAULT, gets taught gemma's XML in prose, and its real
  * calls parse to nothing — the exact silent failure that cost a day on qwen3-coder.
  */
@@ -76,10 +82,13 @@ function bareToolName(name: string): string {
 
 export class GlimmerDialect implements ModelDialect {
   readonly id = 'glimmer';
-  /** ATEM on the wire — canonical XML in history makes the server's own parser throw. */
-  readonly rejectsNativeTools = true;
+  private servedModel = '';
+  get requiresNativeTools(): boolean { return /glimmer-1\.5/i.test(this.servedModel); }
+  /** 1.0 stays on ATEM text: native was measured failing on it, and not measured again since. */
+  get rejectsNativeTools(): boolean { return !this.requiresNativeTools; }
 
   matches(modelId: string): boolean {
+    this.servedModel = modelId;
     return /muse|glimmer/i.test(modelId);
   }
 

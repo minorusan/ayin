@@ -1713,23 +1713,9 @@ async function handleInput(text: string): Promise<void> {
   // Run agent loop
   busy = true;
   try {
-    // EVERY prompt refreshes the goal — one LLM call keeping a one-line recap of the direction.
-    // Derived only while empty, it froze on prompt 1: "kill the server on :5000" stayed the label of a
-    // later "build a landing page" session (d28d4a94, 2026-10-02). A goal set with /goal is never
-    // re-derived (goal.ts). Overridable any time with /goal.
-    // Bounded wait: llmCall's own ceiling is 10 min, so we cap the pre-loop block; if the
-    // derivation is slow it keeps running in the background and lands on a later round + the
-    // cursive line updates itself via the goal subscription.
     recordRequest(text);
-    {
-      setAgentStatus('Determining goal...');
-      // THREE SECONDS, NOT TWELVE. The goal is one short line and the derivation keeps running in the
-      // background either way, landing on a later round — so the only thing a long block buys is
-      // having it in round 1 instead of round 2. Twelve seconds of a dead terminal, on every prompt,
-      // before any work starts, is not worth that. When the endpoint is that
-      // slow, waiting longer helps nobody: it is exactly when the operator most needs to see motion.
-      await Promise.race([refreshGoal(text), new Promise(r => setTimeout(r, 3_000))]);
-    }
+    // The label shows the operator's own words until the turn is over and a recap of them is written.
+    if (!getGoal()) setGoal(text.slice(0, 80));
 
     // Corpus lookup for this prompt: the first of the session (it states the task), or when asked.
     promptsThisSession++;
@@ -1755,6 +1741,10 @@ async function handleInput(text: string): Promise<void> {
   // reward service work" out of the next turn about something else entirely.
   clearPendingCorpus();
   busy = false;
+  // EVERY prompt refreshes the goal: derived only once, "kill the server on :5000" stayed the label of a
+  // later "build a landing page" session (d28d4a94, 2026-10-02). AFTER the turn, because it is a label and
+  // the model is one queue: in front of the turn it cost the operator up to 3 s before every reply.
+  void refreshGoal(text);
   const stranded = takeStrandedOperatorMessages();
   if (stranded.length) {
     addMessage('system', 'The turn ended before reading your queued message — running it now.');

@@ -1074,6 +1074,21 @@ console.log('\nchat or task: a TUI turn is a conversation until it becomes a tas
     + `m.startTask('g'); const b = m.inTask(); m.beginTurnMode('next'); console.log(JSON.stringify([a, b, m.inTask()]));`],
     { encoding: 'utf-8' }).trim();
   ok(tui === '[false,true,false]', 'in the TUI a turn starts as CHAT — no guard holds a conversation', tui);
+  // A conversation is not a spec of itself: its earlier messages are history, and are not sent again.
+  const built = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `
+    const at = (p) => import(${JSON.stringify(`file://${DIST}/`)} + p);
+    const [m, goal, state, win, prompt, tools] = await Promise.all(['modes.js', 'goal.js', 'agent/state.js', 'agent/window.js', 'agent/prompt.js', 'tools.js'].map(at));
+    await tools.loadTools();
+    const turn = (text) => { goal.recordRequest(text); m.beginTurnMode(text); state.st.currentGoal = text; win.pushToWindow('user', text); prompt.markTurnPrompt(); };
+    const last = () => prompt.buildMessages(0, 10).filter((x) => x.content.includes('and the diary?')).at(-1).content;
+    turn('morning, got a minute?'); prompt.buildMessages(0, 10); win.pushToWindow('assistant', 'Sure.');
+    turn('and the diary?'); const chat = last();
+    state.conversationWindow.length = 0; turn('and the diary?'); const lost = last();
+    state.conversationWindow.length = 0; turn('and the diary?'); m.startTask('g'); const task = last();
+    console.log('@@' + JSON.stringify({ chat, lost, task }) + '@@'); process.exit(0);`], { encoding: 'utf-8' }).split('@@')[1]);
+  ok(built.chat === 'and the diary?', 'in chat a message goes to the model as it was typed, with no spec around it', JSON.stringify(built.chat).slice(0, 160));
+  ok(/<earlier_messages>[\s\S]*morning/.test(built.lost) && !/requirement/.test(built.lost), '…and a message the window lost is still sent, as an earlier message');
+  ok(/<task_spec>[\s\S]*morning/.test(built.task), 'a task still gets the whole spec');
   modes.startTask('add a flag');
   ok(modes.inTask() && modes.currentTaskGoal() === 'add a flag', 'start_task makes it a TASK, with the goal it named');
   ok(modes.beginTurnMode('next message') === false && modes.currentTaskGoal() === null, '…for that turn only: the next one is chat again');
@@ -1093,6 +1108,9 @@ console.log('\nchat or task: a TUI turn is a conversation until it becomes a tas
   const chat = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'modeChat.txt'), 'utf-8');
   ok(/start_task\(goal\)/.test(chat) && !/ENDS ONLY WHEN/.test(chat), 'the chat prompt names the door, not the finish contract');
   const turnSrc = readFileSync(join(DIST, '..', 'src', 'agent', 'turn.ts'), 'utf-8');
+  const known = turnSrc.indexOf('await refreshActiveModel()');
+  ok(known > 0 && known < turnSrc.indexOf('buildMessages(round'), 'the model is known before the first prompt is built for it');
+  ok(/if \(turn\.declined\) \{[\s\S]{0,200}recordReply\(said\)/.test(turnSrc), 'the answer to a declined call is on record, so /resume brings back both sides');
   ok(/beginTurnMode\(userInput\)/.test(turnSrc) && /by: 'plan'/.test(turnSrc), 'every turn resets the mode, and a written plan is a task');
 }
 
@@ -3131,6 +3149,10 @@ console.log('\nglimmer dialect (ATEM)');
   ok(rt.toolCalls[0]?.params.old_str === '  a\n  b', 'render → parse round-trips an indented value');
 
   ok(/tool_output/.test(d.renderToolResult('x')), 'results framed as <tool_output>, per the renderer');
+
+  // 1.5 takes native tools; from there the `native` dialect reads and frames (see manager.ts#activeDialect).
+  ok(d.matches('muse-glimmer:30b') && d.rejectsNativeTools && !d.requiresNativeTools, 'glimmer 1.0 keeps ATEM text');
+  ok(d.matches('muse-glimmer-1.5:30b-q4_K') && d.requiresNativeTools && !d.rejectsNativeTools, 'glimmer 1.5 requires native tools');
 
   // Registered, and gemma must remain the LAST entry — manager.ts derives DEFAULT from the tail.
   const mgrSrc = readFileSync(join(REPO, 'src/llm/manager.ts'), 'utf-8');

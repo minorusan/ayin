@@ -4,24 +4,39 @@
  * answer from the artifact instead), and the operator's permission. Each refusal says so in the window.
  */
 
-import { llmChat, renderToolCall, renderToolResult } from '../llm/manager.js';
+import { renderToolCall, renderToolResult, toolMode } from '../llm/manager.js';
 import { getTool, modelTools } from '../tools.js';
 import { addMessage, setAgentStatus, formatToolResultForChat, formatToolCallForChat } from '../ui.js';
 import { log } from '../log.js';
 import { grepRewrite } from '../bash-to-grep.js';
 import { newProjectCommand } from '../new-project-guard.js';
 import { lostNudge, noteCall } from '../lost.js';
-import { deniedCallText, deniedWithoutAsking, checkPermission } from '../permissions.js';
+import { deniedWithoutAsking, checkPermission } from '../permissions.js';
 import { artifactFor, readArtifact } from '../artifacts.js';
 import { getPrompt } from '../prompts.js';
 import { arbiterMode, isSubagent, subagentsAllowed, withheldRedirect } from '../subagents.js';
 import { unconfirmedPhases } from '../plan/progress.js';
 import { guardCheck, guardNoteDenied } from '../tool-guard.js';
-import { st } from './state.js';
+import { conversationWindow, st } from './state.js';
 import { paramPreviewOf } from './dispatch.js';
 import { noteRanCall } from './ledger.js';
 import { Flow, RoundCtx, TurnState, askForLastWord, FULL_VIEWS_PER_EDIT } from './turn-state.js';
 import { pushToWindow } from './window.js';
+
+/** A call that was refused, kept in the window as a call and its answer, in the shape dispatch.ts uses. */
+function recordUnrun(name: string, params: Record<string, string>, textPrefix: string, answer: string): void {
+  const last = (): (typeof conversationWindow)[number] => conversationWindow[conversationWindow.length - 1];
+  if (toolMode() === 'native') {
+    pushToWindow('assistant', textPrefix);
+    last().toolCall = { name, params };
+    pushToWindow('user', renderToolResult(answer));
+    last().toolResult = { name, head: '' };
+    return;
+  }
+  const call = renderToolCall({ name, params });
+  pushToWindow('assistant', textPrefix ? `${textPrefix}\n\n${call}` : call);
+  pushToWindow('user', renderToolResult(answer));
+}
 
 /** A call that passed every check, with what the rest of dispatch needs to run it. */
 export interface Admitted {
@@ -284,10 +299,8 @@ export async function admitToolCall(turn: TurnState, c: RoundCtx, tcIdx: number,
     if (process.env.AYIN_READONLY === '1') {
       log('INFO', 'tool_denied_readonly', { tool: name });
       addMessage('system', `Denied (read-only): ${name}`);
-      const denyCall = renderToolCall({ name, params });
-      pushToWindow('assistant', textPrefix ? `${textPrefix}\n\n${denyCall}` : denyCall);
       noteRanCall(name, JSON.stringify(params).slice(0, 80), false, 'denied: read-only session');
-      pushToWindow('user', renderToolResult(getPrompt('readonlyDenied', { TOOL: name })));
+      recordUnrun(name, params, textPrefix, getPrompt('readonlyDenied', { TOOL: name }));
       return 'continue';
     }
     addMessage('system', `Denied: ${name}(${paramPreview})`);
@@ -325,37 +338,23 @@ export async function admitToolCall(turn: TurnState, c: RoundCtx, tcIdx: number,
      * both sides consult, so the guard and its recovery cannot drift apart a fourth time.
      */
     if (deniedWithoutAsking()) {
-      const denyCall = renderToolCall({ name, params });
-      pushToWindow('assistant', textPrefix ? `${textPrefix}\n\n${denyCall}` : denyCall);
       noteRanCall(name, JSON.stringify(params).slice(0, 80), false, 'denied');
-      pushToWindow('user', renderToolResult(
+      recordUnrun(name, params, textPrefix,
         `${name} was DENIED and did not run — automatically, by a guard that asks nobody. No one `
         + `was consulted, so nothing is waiting on an answer and repeating the call will be refused `
         + `the same way. Work around it with what you are allowed to do, or call finish() stating `
-        + `what you could not do and why.`));
+        + `what you could not do and why.`);
       log('INFO', 'tool_denied_unattended_continue', { tool: name });
       return 'continue';
     }
 
-    st.interrupted = false;
-    setAgentStatus('Explaining...');
-    try {
-      // THE FULL CALL, NOT THE 57-CHAR DISPLAY PREVIEW. This is a context-free model call, so the
-      // preview was all it knew: `rm -rf …/sandbox/backup-1 …/backup-2` arrived as `rm -rf …/sandb...`
-      // and came back as "I was deleting the sandbox" — with `rm -rf sandbox` offered as an
-      // alternative, which would have destroyed the originals the backups were copies of.
-      const explanation = await llmChat([{
-        role: 'user',
-        content: getPrompt('permissionDeniedExplain', { TOOL: name, PARAMS: deniedCallText(params) }),
-      }]);
-      if (!st.interrupted) {
-        addMessage('assistant', explanation);
-        pushToWindow('assistant', explanation);
-      }
-    } catch {}
-
-    setAgentStatus('');
-    return 'return';
+    // THE AGENT ANSWERS A "NO" ITSELF, WITH THE CONVERSATION IN FRONT OF IT. A separate, context-free
+    // call used to fill in a three-point form ("Alternatives you could approve: …"), and the refused call
+    // never entered the window at all, so the next turn did not know what had been refused. One round,
+    // prose only: the turn still stops here (see `turn.declined` in turn.ts).
+    recordUnrun(name, params, textPrefix, getPrompt('declined', { TOOL: name }));
+    turn.declined = true;
+    return 'continue';
   }
 
   return { name, params, tool, guard, textPrefix, paramPreview };

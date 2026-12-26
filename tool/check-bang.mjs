@@ -215,14 +215,28 @@ ok(vetRewrite('git push origin man', 'git push origin main') === 'git push origi
 for (const t of ['list_dir', 'start_task', 'finish', 'read_file', 'grep', 'find_files', 'web_search', 'web_fetch', 'look']) {
   ok(P.isWhitelisted(t, { x: 'anything' }), `${t} is auto-allowed`);
 }
-ok(!P.isWhitelisted('write_file', { path: 'a' }) && !P.isWhitelisted('bash', { command: 'ls' }), 'writes and shell still ask');
+ok(!P.isWhitelisted('write_file', { path: 'a' }) && !P.isWhitelisted('bash', { command: 'npm test' }), 'writes and shell still ask');
 
-// The denial explanation is a context-free model call: it sees only what deniedCallText gives it.
-// A 57-char preview turned `rm -rf …/sandbox/backup-1 …/backup-2` into "I was deleting the sandbox".
+console.log('\nread-only shell commands do not ask');
+for (const c of [
+  'ls -la ~/data/ 2>/dev/null; echo ===; du -sh ~/data/* 2>/dev/null | sort -rh | head -40; find ~/data -maxdepth 3 -type d | head -80',
+  'grep -rn "a|b; rm" src --include="*.ts" | wc -l', "grep -n 'x$(y)' f", 'cd /tmp && git -C . log --oneline -5', 'git diff HEAD~1 -- src',
+  "sed -n '10,40p' a.ts", 'cat a 2>&1 | tail -5', 'du -sh a/* a/.[!.]* 2>/dev/null | sort -rh', 'date +%F', 'find . -name "*.md" -not -path "*/x/*"', 'ls \\\n -la',
+]) ok(P.isWhitelisted('bash', { command: c }), `runs: ${JSON.stringify(c)}`);
+for (const c of [
+  'rm -rf x', 'ls; rm x', 'ls && rm x', 'ls\nrm x', 'ls & rm x', 'ls | sh', 'ls | xargs rm', 'ls | tee x', 'ls > x', 'ls >x 2>&1', 'ls 2>err', 'ls >/dev/nullx',
+  'echo $(rm x)', 'echo `rm x`', 'echo "$(rm x)"', 'echo "`rm x`"', 'cat <(rm x)', 'cat <<E\nx\nE',
+  "echo $'\\'' ; rm x ; echo '", "ls # '\nrm x\n#'", 'find . {-delete,-print}', 'find . -delete', "find . '-delete'", 'find . \\-delete', 'find . -exec rm {} +', 'find . -fprint x', 'find *', 'find . $X',
+  'sort -o x y', 'sort -uo x y', 'sort --out=x y', 'sort --compress-program=./x y', 'uniq a b', 'tail -f x', 'rg --pre ./x y', 'tree -o x',
+  "sed -i 's/a/b/' f", "sed -n 'w x' f", "sed -n '1p' -i f", 'git push', 'git checkout .', 'git -c core.pager=./x log', 'git diff --output=x', 'git diff --ext-diff', 'git branch -D x', 'git stash',
+  '! rm x', '! ls', 'PATH=. ls', './ls', 'env', 'date -s 1', 'python3 -c 1', 'node -e 1', 'curl x', 'toString', 'constructor', '', "echo 'x",
+]) ok(!P.isWhitelisted('bash', { command: c }), `asks: ${JSON.stringify(c)}`);
 {
-  const cmd = 'rm -rf /home/u/project/sandbox/backup-1 /home/u/project/sandbox/backup-2';
-  ok(P.deniedCallText({ command: cmd }) === `command=${cmd}`, 'a denied command reaches the explanation whole');
-  ok(/content=<5000 chars>/.test(P.deniedCallText({ path: 'a.md', content: 'x'.repeat(5000) })), '  → a write body is reduced to its size');
+  const { isReadOnlyShell: reads } = await import(join(ROOT, 'dist/shell-readonly.js'));
+  const pre = ['sqlite3 -readonly'];
+  ok(reads('grep -n x f; sqlite3 -readonly a.db ".schema" | head -5', pre), 'reads mixed with a command the operator approved do not ask');
+  ok(!reads('sqlite3 -readonly a.db "x"; rm f', pre) && !reads('sqlite3 -readonlyx a.db', pre) && !reads('sqlite3 -readonly a.db > f', pre) && !reads('sqlite3 a.db', pre),
+    '  → anything else beside it still does');
 }
 
 // web_fetch keeps what stripping tags threw away (a post's link and full time) and says when it fetched.
