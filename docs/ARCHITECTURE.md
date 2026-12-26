@@ -995,12 +995,17 @@ So a **TUI turn starts as chat**:
 - A reply with no tool call ends the turn. It goes out through `finalizeAnswer` exactly as written, before
   `handleTextReply` runs a single prose classifier.
 - **Every tool still works**, so a document edit or a quick command is a conversation too.
-- The catalogue offers `start_task` and withholds `finish`. `finish`'s description says a tool-less reply
-  is unfinished work, which is false here.
-- The system prompt's `{{MODE}}` is `modeChat.txt`.
+- **The system prompt and the tool list are the same bytes in chat and in a task.** `{{MODE}}` is always
+  `modeChat.txt`, and `start_task` and `finish` are both declared (`finish` with `finishInteractive.txt`: its
+  own description says a tool-less reply is unfinished work, which is false here). They used to change when a
+  turn became a task and change back with the next message, at character 318 of the prompt, so the model
+  re-read the whole conversation twice a turn: 1 to 1.4 min each time at 60k tokens.
+- `finish` called with no task open is shown as an ordinary reply.
 
-The turn becomes a **task**, where all the guards apply, `finish` is offered, `start_task` is withheld and
-`{{MODE}}` is `modeTask.txt` (the finish contract), in any of these ways. Its reporting rules differ by
+The turn becomes a **task**, where all the guards apply and `modeTask.txt` (the finish contract) holds, in any
+of the ways below. A conversation gets the contract where it is new text: as the result of `start_task`, or in
+`<turn_context>` when the turn is a task from its first message. Headless, always a task, has it as `{{MODE}}`
+and is not offered `start_task`. The reporting rules differ by
 reader: headless gets `modeTaskReport.txt` (the report is all anybody will see), a conversation gets
 `modeTaskReply.txt` (the summary is a reply to someone who watched), and there `finish` adds the list of
 changed files only when there is one. Asked to write "for someone who was not watching", the model closed

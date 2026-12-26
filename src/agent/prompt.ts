@@ -4,7 +4,8 @@
 
 import { currentTrace } from '../trace.js';
 import { activeModelId, activeContextTokens, charsPerToken } from '../llm/manager.js';
-import { toolsSystemPrompt, declaredSchemaChars } from '../tools.js';
+import { toolsSystemPrompt, declaredSchemaChars, taskContract } from '../tools.js';
+import { HEADLESS } from '../ui/headless.js';
 import { getSummary } from '../summary.js';
 import { getTaskSpec } from '../goal.js';
 import { log } from '../log.js';
@@ -292,6 +293,8 @@ function placeTurnContext(restoredSummary: string | undefined): void {
     ? fullSpec.slice(0, ownTail).replace(/--- user message \d+ ---\s*$/, '')
     : fullSpec).trim();
   const parts: string[] = chat ? [] : [getPrompt('turnContext')];
+  // A turn that is a task from its first message (`/task`, a plan) has no start_task result to carry the contract.
+  if (!chat && !HEADLESS) parts.push(taskContract());
   if (spec) parts.push(chat ? `<earlier_messages>\n${spec}\n</earlier_messages>` : `<task_spec>\n${spec}\n</task_spec>`);
   if (!chat && st.currentGoal && !fullSpec.includes(st.currentGoal.trim())) parts.push(`Current task: ${st.currentGoal}`);
   // A rolling summary carried in from a resumed session — prior context the window can't hold.

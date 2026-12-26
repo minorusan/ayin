@@ -19,6 +19,8 @@ import { reviewPhase } from '../plan/review.js';
 import { getConfig } from '../prompts.js';
 import { Flow, RoundCtx, TurnState, PASS_ROUNDS_WHEN_UNBOUNDED, DIFF_REVIEW_MAX_CHARS } from './turn-state.js';
 import { pushToWindow } from './window.js';
+import { recordReply } from './reply.js';
+import { inTask } from '../modes.js';
 import { rulesReviewDue, askRulesReview } from './rules-review.js';
 import { recordAnswer } from '../session-record.js';
 import { transcribeAnswer } from '../transcript.js';
@@ -47,6 +49,13 @@ export function requestedAction(request: string): string {
 export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<string, string>, result: string): Promise<Flow> {
   const { maxRounds } = c;
   const round = turn.round;
+  // `finish` with no task open is a reply that took the long way: shown as one, with nothing held against it.
+  if (!inTask()) {
+    addMessage('assistant', result);
+    recordReply(result);
+    log('INFO', 'agent_done', { round: String(round), reason: 'finish_in_chat' });
+    return 'return';
+  }
   const changedOrNull = treeChangedFiles();
   /**
    * NULL MEANS UNREADABLE, AND UNREADABLE IS NOT EMPTY.

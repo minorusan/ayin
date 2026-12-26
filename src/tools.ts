@@ -7,7 +7,7 @@
  */
 
 import { log } from './log.js';
-import { isNaamah, inTask } from './modes.js';
+import { isNaamah } from './modes.js';
 import { HEADLESS } from './ui/headless.js';
 import { arbiterMode, toolWithheld } from './subagents.js';
 import { isQaPending } from './qa/index.js';
@@ -282,11 +282,12 @@ export function modelTools(): Tool[] {
   // for it, which is how a model invents its own workflow for one. `getAllTools()` still has it, so
   // `/help` and name resolution are unaffected.
   const withoutDesign = isNaamah() ? tools : tools.filter((t) => t.name !== 'naamah');
-  // CHAT OR TASK (`modes.ts#inTask`): a conversation is offered the door into a task and not `finish`,
-  // whose description says a reply without a tool call is unfinished work — true in a task, false in chat.
-  // A task is offered `finish` and not the door it already came through.
-  const task = inTask();
-  const offered = withoutDesign.filter((t) => !t.slashOnly && t.name !== (task ? 'start_task' : 'finish'));
+  // Headless is always a task (`modes.ts#inTask`), so it has no door into one. A conversation is declared both
+  // ends of a task ALL THE TIME: the list sits at the front of the prompt, and one that changed when a turn
+  // became a task, and back with the next message, made the model re-read the whole conversation twice a turn.
+  // `finish` gets its own description there: the shipped one says a plain reply is unfinished work.
+  const offered = withoutDesign.filter((t) => !t.slashOnly && !(HEADLESS && t.name === 'start_task'))
+    .map((t) => (!HEADLESS && t.name === 'finish' ? { ...t, description: getPrompt('finishInteractive') } : t));
   // A tool withheld here is withheld from the catalogue, the native schemas and the unknown-tool hint
   // alike — the same invariant the comment above states, applied to the work set.
   /**
@@ -357,14 +358,19 @@ function projectBlock(): string {
   return blocks.length ? `\n${blocks.join('\n\n')}\n` : '';
 }
 
-function modePrompt(): string {
-  if (!inTask()) return getPrompt('modeChat');
+/** What a task holds the turn to. Headless reads it in the system prompt; a conversation when it starts one. */
+export function taskContract(): string {
   const reviewed = isQaPending() || isPresenterSessionEnabled() || isPresenterForcePending();
   return getPrompt('modeTask', {
     REVIEW: reviewed ? getPrompt('modeTaskReview') : '',
     // Unattended, the report is all anybody will see. In a conversation it is a reply to someone who watched.
     REPORT: getPrompt(HEADLESS ? 'modeTaskReport' : 'modeTaskReply'),
   });
+}
+
+/** The same bytes for the whole session, whatever mode the turn is in: a changed prefix is re-read in full. */
+function modePrompt(): string {
+  return HEADLESS ? taskContract() : getPrompt('modeChat');
 }
 
 export function toolsSystemPrompt(): string {

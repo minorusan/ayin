@@ -7,8 +7,8 @@ import { timed } from '../timing.js';
 import { recordSeen } from '../tools/readGuard.js';
 import { statSync } from 'node:fs';
 import { renderToolCall, renderToolResult, toolMode } from '../llm/manager.js';
-import { getTool } from '../tools.js';
-import { currentTaskGoal, startTask } from '../modes.js';
+import { getTool, taskContract } from '../tools.js';
+import { currentTaskGoal, inTask, startTask } from '../modes.js';
 import { pushMessage } from '../summary.js';
 import { addMessage, setAgentStatus, setAgentState, HEADLESS, formatToolResultForChat, formatToolCallForChat } from '../ui.js';
 import { log } from '../log.js';
@@ -397,11 +397,17 @@ export async function dispatchToolCall(turn: TurnState, c: RoundCtx, tcIdx: numb
    * prose into a fixed form; the model now hands its summary over as an argument it was going to
    * write anyway, and the harness supplies the facts it already has for nothing.
    */
-  // CHAT BECOMES A TASK (`modes.ts#inTask`): from the next round the guards apply and `finish` is offered.
+  // CHAT BECOMES A TASK (`modes.ts#inTask`): from the next round the guards apply.
   if (name === 'start_task' && !result.startsWith('Error:')) {
-    startTask(String(params.goal ?? ''));
-    addMessage('system', `▶ task: ${currentTaskGoal()}`);
-    log('INFO', 'task_started', { round: String(turn.round), by: 'model', goal: (currentTaskGoal() ?? '').slice(0, 200) });
+    if (inTask()) {
+      result = `Already a task${currentTaskGoal() ? `: ${currentTaskGoal()}` : ''}. Go on with it.`;
+    } else {
+      startTask(String(params.goal ?? ''));
+      // The contract arrives as this call's result: new text at the end of the history, not a changed prefix.
+      result = `${result}\n\n${taskContract()}`;
+      addMessage('system', `▶ task: ${currentTaskGoal()}`);
+      log('INFO', 'task_started', { round: String(turn.round), by: 'model', goal: (currentTaskGoal() ?? '').slice(0, 200) });
+    }
   }
   if (name === 'finish' && !result.startsWith('Error:')) {
     /**
