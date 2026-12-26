@@ -94,6 +94,8 @@ const READS: Record<string, (args: string[]) => boolean> = {
   which: any, basename: any, dirname: any, realpath: any, readlink: any, cut: any, tr: any, nl: any,
   grep: any, egrep: any, fgrep: any, diff: any, cmp: any, md5sum: any, sha256sum: any, uname: any,
   whoami: any, id: any, free: any, uptime: any, ps: any, jq: any, true: any,
+  // `-K` closes sockets, `-D` writes a file, `-E` never ends.
+  ss: (a) => !shortFlag(a, 'KDE') && !longFlag(a, 'kill', 'diag', 'events'),
   tail: (a) => !shortFlag(a, 'fF') && !longFlag(a, 'follow', 'retry'),
   sort: (a) => !shortFlag(a, 'o') && !longFlag(a, 'output', 'compress-program'),
   uniq: (a) => a.filter((x) => !x.startsWith('-')).length <= 1,
@@ -107,7 +109,7 @@ const READS: Record<string, (args: string[]) => boolean> = {
 };
 
 /** Commands whose options can act: a glob that starts a word could expand into one of them. */
-const OPTIONS_ACT = new Set(['find', 'sort', 'tail', 'file', 'tree', 'rg', 'git', 'uniq', 'sed']);
+const OPTIONS_ACT = new Set(['find', 'ss', 'sort', 'tail', 'file', 'tree', 'rg', 'git', 'uniq', 'sed']);
 
 /** `approved` are the operator's own bash prefixes: a line may mix reads with commands they allowed. */
 export function isReadOnlyShell(line: string, approved: string[] = []): boolean {

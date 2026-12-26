@@ -221,13 +221,13 @@ console.log('\nread-only shell commands do not ask');
 for (const c of [
   'ls -la ~/data/ 2>/dev/null; echo ===; du -sh ~/data/* 2>/dev/null | sort -rh | head -40; find ~/data -maxdepth 3 -type d | head -80',
   'grep -rn "a|b; rm" src --include="*.ts" | wc -l', "grep -n 'x$(y)' f", 'cd /tmp && git -C . log --oneline -5', 'git diff HEAD~1 -- src',
-  "sed -n '10,40p' a.ts", 'cat a 2>&1 | tail -5', 'du -sh a/* a/.[!.]* 2>/dev/null | sort -rh', 'date +%F', 'find . -name "*.md" -not -path "*/x/*"', 'ls \\\n -la',
+  "sed -n '10,40p' a.ts", 'cat a 2>&1 | tail -5', 'du -sh a/* a/.[!.]* 2>/dev/null | sort -rh', 'date +%F', 'find . -name "*.md" -not -path "*/x/*"', 'ls \\\n -la', 'ss -ltnp 2>/dev/null | grep 9000 || echo FREE',
 ]) ok(P.isWhitelisted('bash', { command: c }), `runs: ${JSON.stringify(c)}`);
 for (const c of [
   'rm -rf x', 'ls; rm x', 'ls && rm x', 'ls\nrm x', 'ls & rm x', 'ls | sh', 'ls | xargs rm', 'ls | tee x', 'ls > x', 'ls >x 2>&1', 'ls 2>err', 'ls >/dev/nullx',
   'echo $(rm x)', 'echo `rm x`', 'echo "$(rm x)"', 'echo "`rm x`"', 'cat <(rm x)', 'cat <<E\nx\nE',
   "echo $'\\'' ; rm x ; echo '", "ls # '\nrm x\n#'", 'find . {-delete,-print}', 'find . -delete', "find . '-delete'", 'find . \\-delete', 'find . -exec rm {} +', 'find . -fprint x', 'find *', 'find . $X',
-  'sort -o x y', 'sort -uo x y', 'sort --out=x y', 'sort --compress-program=./x y', 'uniq a b', 'tail -f x', 'rg --pre ./x y', 'tree -o x',
+  'ss -K dst host', 'ss -tnK', 'ss --kill', 'ss -D x', 'ss --diag=x', 'ss -E', 'sort -o x y', 'sort -uo x y', 'sort --out=x y', 'sort --compress-program=./x y', 'uniq a b', 'tail -f x', 'rg --pre ./x y', 'tree -o x',
   "sed -i 's/a/b/' f", "sed -n 'w x' f", "sed -n '1p' -i f", 'git push', 'git checkout .', 'git -c core.pager=./x log', 'git diff --output=x', 'git diff --ext-diff', 'git branch -D x', 'git stash',
   '! rm x', '! ls', 'PATH=. ls', './ls', 'env', 'date -s 1', 'python3 -c 1', 'node -e 1', 'curl x', 'toString', 'constructor', '', "echo 'x",
 ]) ok(!P.isWhitelisted('bash', { command: c }), `asks: ${JSON.stringify(c)}`);
