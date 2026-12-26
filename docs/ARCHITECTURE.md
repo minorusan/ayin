@@ -6417,13 +6417,27 @@ colors come from `theme.ts` like every other widget.
 
 ## Permissions (`permissions.ts`)
 
-Read-only tools (`read_file`, `read_files`, `grep`, `find_files`, `list_dir`, `web_search`, `web_fetch`, `look`, `explore`, `status`)
-are auto-allowed.
-`write_file`, `str_replace`, and `bash` prompt for approval in interactive mode (allow once /
-allow all / allow-all-with-prefix / deny). **A shell command that only reads does not ask**
-(`shell-readonly.ts`): every command in it is on a fixed list (`ls`, `grep`, `find`, `du`, `git log`, …) with
-options that cannot write, run a program or hang, or starts with a prefix the operator approved. Quotes are read as the shell reads them; anything the
-reader does not model (substitution, variables, comments, braces, heredocs, a redirect into a file) asks.
+Decided by what a call DOES, not by the tool's name. First match wins:
+
+1. `git push` / `pull` / `checkout`: asked every time, refused when nobody can be asked.
+2. Read-only mode: reads run, the rest is refused.
+3. Headless, or prompts skipped: runs.
+4. A read runs: the read tools; a shell line made only of commands on a fixed list, with options that cannot write,
+   run a program or hang (`shell-readonly.ts`); a plain `curl` GET to loopback. A redirect, method, body, header or
+   output file asks, and so does the model server's port. Quotes are read as the shell reads them; anything the reader does not model
+   (substitution, variables, comments, braces, heredocs, a redirect into a file) asks.
+5. A command with no way back is asked every time, "Allow all bash" included (`irreversibleShellOp`): deleting, `kill`,
+   `sudo`, `git reset --hard`, publishing, `bash -c`, `xargs`. It is a net, not a sandbox: a script can do anything.
+6. Approved earlier in this session: runs. Approvals are not kept over a restart.
+7. An edit git can undo runs (`edit-scope.ts`): inside the start folder, not ignored, no dot-file or dot-folder, no link out
+   of it, and the file is new, committed as it stands, or exactly as this session left it. Uncommitted work of
+   anybody else asks.
+8. Anything else asks: once / something wider / deny.
+
+The wider yes covers an effect. For an edit it is one folder, for both edit tools. For a shell command it is a
+prefix that says what runs: `node test.mjs`, never `node`, `python3 -c` or `curl -s`. Before, "Allow all
+write_file" meant any path on the disk, "Allow all bash" included `rm -rf`, and one long session asked 137 times in
+219 calls. Unasked calls are logged as `permission_auto` with the rule that let them through.
 
 **A "no" is answered by the agent, in the conversation.** The refused call stays in the window with
 `declined.txt` as its result, and one more round lets the model reply; that reply ends the turn

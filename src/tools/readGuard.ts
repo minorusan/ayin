@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { resolveAgainstCwd } from './lib.js';
 import { type Span, describeSpans, mergeSpans, spanLines } from './readWindow.js';
@@ -322,10 +323,21 @@ const editNotes = new Map<string, string[]>();
 const EDIT_NOTES_KEPT = 3;
 
 export function noteEdit(path: string, summary: string): void {
-  if (!summary.trim()) return;
   const key = resolveAgainstCwd(path);
+  if (existsSync(key)) leftByUs.set(key, contentHash(key));
+  if (!summary.trim()) return;
   const list = [...(editNotes.get(key) ?? []), summary.trim()];
   editNotes.set(key, list.slice(-EDIT_NOTES_KEPT));
+}
+
+/** What each file held right after this session's last edit of it. */
+const leftByUs = new Map<string, string>();
+const contentHash = (path: string): string => createHash('sha1').update(readFileSync(path)).digest('hex');
+
+/** Nobody has touched the file since this session wrote it. */
+export function isAsWeLeftIt(path: string): boolean {
+  const key = resolveAgainstCwd(path);
+  return leftByUs.has(key) && existsSync(key) && leftByUs.get(key) === contentHash(key);
 }
 
 /** The notes for this path, and they are GONE afterwards — a note is delivered once. */
@@ -340,4 +352,5 @@ export function takeEditNotes(path: string): string[] {
 export function _resetReadGuard(): void {
   reads.clear();
   editNotes.clear();
+  leftByUs.clear();
 }

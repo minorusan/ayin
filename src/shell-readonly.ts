@@ -31,6 +31,7 @@ function readCommands(line: string): Word[][] | null {
     } else if (c === '"') {
       open = true;
       for (i++; line[i] !== '"'; i++) {
+        if (line.startsWith('$?', i)) { text += '0'; i++; continue; }
         if (i >= line.length || line[i] === '`' || line[i] === '$') return null;
         if (line[i] === '\\') i++;
         text += line[i] ?? '';
@@ -56,6 +57,9 @@ function readCommands(line: string): Word[][] | null {
       if (!quiet || (open && !/^[12]$/.test(text))) return null;
       text = ''; open = false; glob = false;
       i += quiet[0].length - 1;
+    } else if (line.startsWith('$?', i)) {
+      // The exit code: always a number, so it hides nothing.
+      text += '0'; open = true; i++;
     } else if ('$`<(){}#'.includes(c) || (c === '!' && !open)) {
       return null;
     } else {
@@ -84,7 +88,37 @@ function gitReads(args: string[]): boolean {
 
 /** `sed` writes with `-i`, `w` and `e`; the one form that is plainly a read is printing a line range. */
 function sedPrints(args: string[]): boolean {
-  return args[0] === '-n' && /^\d+(,(\d+|\$))?p$/.test(args[1] ?? '') && args.slice(2).every((a) => !a.startsWith('-'));
+  return args[0] === '-n' && /^\d+(,(\d+|\$))?p(;\d+(,(\d+|\$))?p)*$/.test(args[1] ?? '') && args.slice(2).every((a) => !a.startsWith('-'));
+}
+
+/** `node --version` runs nothing; any other argument could. */
+const onlyVersion = (args: string[]): boolean => args.length === 1 && /^(--version|-v|-V)$/.test(args[0]);
+
+/**
+ * `curl` as a look at a page on THIS machine: a GET, to loopback, printed or thrown away. Every option is on
+ * the list or it asks: a method, a body, a header, a file, a redirect (it may leave the machine) or a config
+ * can act. The model server's own port is never a page: the model is reached through its endpoint.
+ */
+const CURL_QUIET = /^-[sSfiIv]+$|^--(silent|show-error|fail|include|head|compressed)$/;
+const LOOPBACK = /^(?:http:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?(?:[/?][^\s@{}[\]]*)?$/;
+function localGet(args: string[], closedPorts: string[]): boolean {
+  let pages = 0;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const page = LOOPBACK.exec(a);
+    if (page) {
+      if (closedPorts.includes(page[1] ?? '80')) return false;
+      pages++;
+    } else if (/^(-m|--max-time|--connect-timeout)$/.test(a)) {
+      if (!/^\d+(\.\d+)?$/.test(args[++i] ?? '')) return false;
+    } else if (/^-(s?o)$/.test(a) || a === '--output') {
+      if (args[++i] !== '/dev/null') return false;
+    } else if (a === '-w' || a === '--write-out') {
+      // `@file` reads a format from disk; `%output{file}` writes one.
+      if (/^@|%output/.test(args[++i] ?? '@')) return false;
+    } else if (!CURL_QUIET.test(a)) return false;
+  }
+  return pages > 0;
 }
 
 const FIND_ACTS = /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/;
@@ -93,6 +127,9 @@ const READS: Record<string, (args: string[]) => boolean> = {
   cd: any, pwd: any, ls: any, cat: any, head: any, wc: any, stat: any, du: any, df: any, echo: any,
   which: any, basename: any, dirname: any, realpath: any, readlink: any, cut: any, tr: any, nl: any,
   grep: any, egrep: any, fgrep: any, diff: any, cmp: any, md5sum: any, sha256sum: any, uname: any,
+  printf: any, node: onlyVersion, npm: onlyVersion, python3: onlyVersion, git: gitReads,
+  // A pause between two looks; longer than this is a wait worth a question.
+  sleep: (a) => a.length === 1 && /^\d+(\.\d+)?s?$/.test(a[0]) && parseFloat(a[0]) <= 30,
   whoami: any, id: any, free: any, uptime: any, ps: any, jq: any, true: any,
   // `-K` closes sockets, `-D` writes a file, `-E` never ends.
   ss: (a) => !shortFlag(a, 'KDE') && !longFlag(a, 'kill', 'diag', 'events'),
@@ -105,19 +142,22 @@ const READS: Record<string, (args: string[]) => boolean> = {
   rg: (a) => !longFlag(a, 'pre', 'hostname-bin') && !shortFlag(a, 'z') && !longFlag(a, 'search-zip'),
   find: (a) => !a.some((x) => FIND_ACTS.test(x)),
   sed: sedPrints,
-  git: gitReads,
 };
 
 /** Commands whose options can act: a glob that starts a word could expand into one of them. */
 const OPTIONS_ACT = new Set(['find', 'ss', 'sort', 'tail', 'file', 'tree', 'rg', 'git', 'uniq', 'sed']);
 
-/** `approved` are the operator's own bash prefixes: a line may mix reads with commands they allowed. */
-export function isReadOnlyShell(line: string, approved: string[] = []): boolean {
+/**
+ * `approved` are the operator's own bash prefixes: a line may mix reads with commands they allowed.
+ * `localPages` also admits a plain GET to loopback, except on these ports; absent, `curl` asks.
+ */
+export function isReadOnlyShell(line: string, approved: string[] = [], localPages?: { closedPorts: string[] }): boolean {
   const commands = readCommands(line);
   if (!commands?.length) return false;
   return commands.every(([head, ...args]) => {
     const typed = [head, ...args].map((w) => w.text).join(' ');
     if (approved.some((p) => typed === p || typed.startsWith(`${p} `))) return true;
+    if (head.text === 'curl' && localPages) return localGet(args.map((a) => a.text), localPages.closedPorts);
     if (head.glob || !Object.hasOwn(READS, head.text)) return false;
     if (OPTIONS_ACT.has(head.text) && args.some((a) => a.glob && /^[*?[]/.test(a.text))) return false;
     return READS[head.text](args.map((a) => a.text));

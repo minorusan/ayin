@@ -1,19 +1,20 @@
 /**
- * Permissions — controls which tool calls the agent can make.
+ * Permissions: does this tool call run, or does the operator decide first?
  *
- * Whitelist rules:
- *   - Exact match: "read_file" → all read_file calls allowed
- *   - Prefix match: "bash npm" → allows "npm install", "npm run build", etc.
- *   - Param match: "bash npm install" → allows only "npm install ..."
+ * DECIDED BY WHAT THE CALL DOES, not by the tool's name. In order, first match wins:
+ *   1. git push / pull / checkout          asked every time; refused when nobody can be asked
+ *   2. read-only mode                      reads run, everything else is refused
+ *   3. headless, or prompts skipped        runs
+ *   4. a read                              runs: read tools, a shell line of known reads, a GET to this machine
+ *   5. a command that cannot be undone     asked every time, whatever was approved before (`irreversibleShellOp`)
+ *   6. approved earlier in this session    runs
+ *   7. an edit git can undo                runs (`edit-scope.ts`)
+ *   8. anything else                       asked
  *
- * Default whitelist: read_file, grep, find_files (read-only, safe)
- * Everything else requires permission dialog.
- *
- * Dialog options:
- *   - Allow once: this specific call only
- *   - Allow all <tool>: whitelist the tool name
- *   - Allow all <tool> <prefix>: whitelist tool + arg prefix
- *   - Deny: stop the agent loop
+ * An approval covers an EFFECT: edits in one folder, or shell commands that start a certain way. It used to
+ * cover a tool: "Allow all write_file" meant any path on the disk and still asked for `str_replace`, and
+ * "starting with python3 -c" meant any code. Counted over one long session: 137 questions in 219 calls, nearly
+ * all about harmless things, which is how an operator learns to press "Allow all bash".
  */
 
 import { showDialog, type DialogOption } from './dialog.js';
@@ -22,6 +23,7 @@ import { HEADLESS } from './ui.js';
 import { isFullMode } from './full-mode.js';
 import { newBranchCreations } from './tools/git/branch.js';
 import { isReadOnlyShell } from './shell-readonly.js';
+import { editFolder, editIsRecoverable, editIsWithin } from './edit-scope.js';
 
 /**
  * Skip the confirmation prompts for this SESSION.
@@ -85,6 +87,18 @@ const whitelist: WhitelistEntry[] = [
   { tool: 'finish' },
 ];
 
+/** Tools that only look. Not in the list above because read-only mode has its own, narrower one. */
+const READERS = new Set(['explore', 'status', 'find_references', 'expand_method', 'corpus_search', 'edit_history',
+  'full_view', 'animator_inspect', 'prefab_inspect', 'unity_tests_which']);
+
+/** One approval covers both: the operator says yes to edits in a folder, not to a tool. */
+const EDITS = new Set(['write_file', 'str_replace']);
+const editFolders = new Set<string>();
+
+/** The model server's ports. Looking at pages on this machine must not become a way around its endpoint. */
+const modelPorts = (): string[] => ['11434', /:(\d+)/.exec((process.env.AYIN_OLLAMA_URL ?? '').replace(/^\w+:\/\//, ''))?.[1] ?? '11434'];
+const readsOnly = (command: string): boolean => isReadOnlyShell(command, [], { closedPorts: modelPorts() });
+
 /**
  * Operations that are confirmed EVERY time, whatever the whitelist says.
  *
@@ -112,6 +126,57 @@ export function dangerousShellOp(command: string): string | null {
     if (m) return `git ${m[2]}`;
   }
   return null;
+}
+
+/**
+ * Commands with no way back: they delete, stop something, publish, throw work away, or run a command this
+ * reader cannot see. Only what is asked depends on this, never what an unattended run may do.
+ *
+ * Asked even under "Allow all bash": that answer is given to stop questions about builds and tests, and it
+ * used to cover `rm -rf` too. A quoted `;` or a heredoc line can look like one; that costs a question. It is a
+ * net for commands, not a sandbox: a script can still do anything.
+ */
+const NO_WAY_BACK = /^(rm|rmdir|unlink|shred|truncate|dd|mkfs\S*|kill|pkill|killall|shutdown|reboot|poweroff|halt|sudo|doas|eval|xargs)$/;
+const GIT_LOSES = /^(reset\b.*--(hard|merge)|clean\b|restore\b|stash\s+(drop|clear)|branch\b.*\s(-\w*[dD]|--delete)|tag\b.*\s(-d|--delete)|rebase\b|filter-|update-ref\b|reflog\s+(expire|delete)|switch\b.*(-f|--discard|--force))/;
+const ACTS: [RegExp, RegExp][] = [
+  [/^(bash|sh|zsh|dash)$/, /^-\w*c\b/],
+  [/^find$/, /(^|\s)-(delete|exec|execdir|ok|okdir)\b/],
+  [/^(npm|pnpm|yarn|cargo|gem)$/, /^(publish|unpublish|yank)\b/],
+  [/^systemctl$/, /(^|\s)(stop|restart|disable|mask|kill|poweroff|reboot)\b/],
+  [/^docker$/, /(^|\s)(rm|rmi|prune|kill|stop|down)\b/],
+];
+const LEADS = /^(?:[({!\s]+|(?:then|do|else|time|nohup|command|exec|env)\s+|\w+=(?:"[^"]*"|'[^']*'|[^\s"'$]*)\s+)+/;
+
+/** What cannot be undone in this command, as the operator would say it, or null. */
+export function irreversibleShellOp(command: string): string | null {
+  for (const part of command.split(/&&|\|\||[;|&\n]|\$\(|`/)) {
+    const [head = '', ...rest] = part.replace(LEADS, '').trim().split(/\s+/);
+    const name = head.replace(/^.*\//, '').replace(/^\\/, '');
+    const args = rest.join(' ');
+    if (NO_WAY_BACK.test(name)) return name;
+    if (name === 'git') {
+      const verb = GIT_LOSES.exec(args.replace(/^(?:(?:-C|-c)\s+\S+\s+|--?\S+\s+)+/, ''));
+      if (verb) return `git ${verb[0].split(/\s/)[0]}`;
+    }
+    if (ACTS.some(([who, what]) => who.test(name) && what.test(args))) return `${name} ${args.split(' ')[0]}`;
+  }
+  return null;
+}
+
+/**
+ * The prefixes worth offering for a command, widest last. None when a prefix would say nothing about what
+ * runs: `python3 -c`, `curl -s`, `ssh`. A script is offered by its name, and its interpreter alone never.
+ */
+const RUNS_ANYTHING = /^(python[\d.]*|node|deno|bun|ruby|perl|php|bash|sh|zsh|dash)$/;
+const SAYS_NOTHING = /^(curl|wget|ssh|scp|rsync|npx|env|time|nohup|for|while|if|test|\[+)$/;
+export function shellOffers(command: string): string[] {
+  if (hidesWork(command)) return [];
+  const words = shellHead(command).split(/\s+/).filter(Boolean);
+  const [head = '', second = ''] = words;
+  if (words.length < 2 || SAYS_NOTHING.test(head) || /[='"$(){}]/.test(head)) return [];
+  const two = `${head} ${second}`;
+  if (RUNS_ANYTHING.test(head) || head === 'git') return second.startsWith('-') ? [] : [two];
+  return words.length >= 3 ? [two, head] : [two];
 }
 
 /**
@@ -165,7 +230,7 @@ export function isWhitelisted(tool: string, params: Record<string, string>): boo
   if (tool === 'bash') {
     if (whitelist.some((e) => e.tool === 'bash' && !e.prefix)) return true;
     const prefixes = whitelist.filter((e) => e.tool === 'bash' && e.prefix).map((e) => e.prefix!);
-    return isReadOnlyShell(params.command || '', prefixes) || shellPrefixApproves(params.command || '', prefixes);
+    return isReadOnlyShell(params.command || '', prefixes, READONLY ? undefined : { closedPorts: modelPorts() }) || shellPrefixApproves(params.command || '', prefixes);
   }
   for (const entry of whitelist) {
     if (entry.tool !== tool) continue;
@@ -181,7 +246,8 @@ function getPrimaryParam(tool: string, params: Record<string, string>): string {
   // The "main" param for each tool, used for prefix matching
   switch (tool) {
     case 'bash': return params.command || '';
-    case 'write_file': return params.path || '';
+    case 'write_file':
+    case 'str_replace': return params.path || '';
     case 'plan': return params.goal || '';
     case 'build': return params.plan_file || '';
     default: return Object.values(params)[0] || '';
@@ -278,31 +344,32 @@ export async function checkPermission(
     log('INFO', 'permission_skip', { tool });
     return 'allow';
   }
-  if (isWhitelisted(tool, params)) return 'allow';
+  const auto = (rule: string): PermissionResult => { log('INFO', 'permission_auto', { tool, rule, param: primaryValue.slice(0, 200) }); return 'allow'; };
+  if (READERS.has(tool) || (tool === 'bash' && readsOnly(primaryValue))) return auto('read');
 
-  // Build prefix options for "allow all starting with..." — for a shell command, from the part the
-  // approval is about (never a leading `cd`), and none at all when it hides work a prefix cannot see.
-  const prefixBase = tool === 'bash' ? (hidesWork(primaryValue) ? '' : shellHead(primaryValue)) : primaryValue;
-  const prefixParts = prefixBase.split(/\s+/).filter(Boolean);
-  const prefixOptions: string[] = [];
-  if (prefixParts.length >= 2) {
-    // e.g. "npm install express" → offer "npm install" and "npm"
-    prefixOptions.push(prefixParts.slice(0, 2).join(' '));
-    if (prefixParts.length >= 3) {
-      prefixOptions.push(prefixParts.slice(0, 1).join(' '));
+  const noWayBack = tool === 'bash' ? irreversibleShellOp(primaryValue) : null;
+  if (!noWayBack && isWhitelisted(tool, params)) return 'allow';
+  if (EDITS.has(tool)) {
+    if ([...editFolders].some((folder) => editIsWithin(primaryValue, folder))) return auto('approved-folder');
+    if (editIsRecoverable(primaryValue)) return auto('git-can-undo');
+  }
+
+  // What a broader yes may cover, if anything: a folder for an edit, a tool or a prefix for the rest.
+  const wider: { label: string; note?: string; grant: () => void }[] = [];
+  const folder = EDITS.has(tool) ? editFolder(primaryValue) : null;
+  if (folder) {
+    wider.push({ label: `Allow all edits in ${folder}`, grant: () => { editFolders.add(folder); log('INFO', 'permission_folder_add', { folder }); } });
+  } else if (!noWayBack && !EDITS.has(tool)) {
+    wider.push({ label: tool === 'bash' ? 'Allow all bash (deleting and stopping still asks)' : `Allow all ${tool}`, grant: () => addToWhitelist(tool) });
+    for (const prefix of tool === 'bash' ? shellOffers(primaryValue) : []) {
+      wider.push({ label: `Allow all ${tool} starting with "${prefix}"`, note: 'prefix', grant: () => addToWhitelist(tool, prefix) });
     }
   }
-
   const options: DialogOption[] = [
     { label: 'Allow once', key: 'y' },
-    { label: `Allow all ${tool}`, key: 'a' },
+    ...wider.map(({ label, note }, i) => ({ label, note, ...(i === 0 ? { key: 'a' } : {}) })),
+    { label: 'Deny (stop agent)', key: 'n', danger: true },
   ];
-
-  for (const prefix of prefixOptions) {
-    options.push({ label: `Allow all ${tool} starting with "${prefix}"`, note: 'prefix' });
-  }
-
-  options.push({ label: 'Deny (stop agent)', key: 'n', danger: true });
 
   // Structured, not concatenated: the tool is the question, the path/command is the TARGET (shown in
   // full and wrapped — a truncated "/Users/…/clea…" tells you nothing about what you're approving),
@@ -315,7 +382,7 @@ export async function checkPermission(
     options,
     {
       target: primaryValue || '(no argument)',
-      subtitle: size ? `writing ${size}` : undefined,
+      subtitle: noWayBack ? `${noWayBack}: asked every time` : size ? `writing ${size}` : undefined,
       body: reason || undefined,
       footer: '↑↓ select · Enter confirm · Esc = deny',
     },
@@ -332,18 +399,6 @@ export async function checkPermission(
     return 'allow';
   }
 
-  if (choice === 1) {
-    // Allow all <tool>
-    addToWhitelist(tool);
-    return 'allow';
-  }
-
-  // Allow with prefix
-  const prefixIdx = choice - 2;
-  if (prefixIdx >= 0 && prefixIdx < prefixOptions.length) {
-    addToWhitelist(tool, prefixOptions[prefixIdx]);
-    return 'allow';
-  }
-
+  wider[choice - 1].grant();
   return 'allow';
 }

@@ -217,6 +217,67 @@ for (const t of ['list_dir', 'start_task', 'finish', 'read_file', 'grep', 'find_
 }
 ok(!P.isWhitelisted('write_file', { path: 'a' }) && !P.isWhitelisted('bash', { command: 'npm test' }), 'writes and shell still ask');
 
+console.log('\na look at a page on this machine does not ask');
+for (const c of [
+  'curl -s -m 5 http://127.0.0.1:8080/health; echo; ss -ltnp 2>/dev/null | grep 8080', "curl -s -o /dev/null -w '%{http_code}\\n' http://localhost:3000/",
+  'curl -sS --max-time 3 "http://localhost:3000/a?q=x&b=1" | head -c 300', 'node --version; npm --version', 'sleep 2; cat x.log', "sed -n '1,5p;9,12p' f",
+]) ok(P.isWhitelisted('bash', { command: c }), `runs: ${JSON.stringify(c)}`);
+for (const c of [
+  'curl http://example.com/', 'curl http://localhost@example.com/', 'curl http://localhost.example.com/', 'curl -L http://localhost/', 'curl -X POST http://localhost/', 'curl -sX DELETE http://localhost/',
+  'curl -d a=1 http://localhost/', 'curl -o x http://localhost/', 'curl -O http://localhost/x', 'curl -K cfg http://localhost/', 'curl -H "X: y" http://localhost/', 'curl -T f http://localhost/', 'curl -F a=@f http://localhost/',
+  "curl -w '%output{x}' http://localhost/", 'curl -w @f http://localhost/', 'curl http://localhost/ http://example.com/', 'curl -s', 'curl -x http://example.com http://localhost/', 'curl http://localhost:11434/api/tags', 'curl file:///etc/passwd',
+  'curl http://localhost/ > x', 'node --version x.js', 'node -v -e 1', 'sleep 9999',
+]) ok(!P.isWhitelisted('bash', { command: c }), `asks: ${JSON.stringify(c)}`);
+
+console.log('\nwhat cannot be undone is asked every time, even under "Allow all bash"');
+for (const c of [
+  'rm x', 'rm -rf build && npm run build', 'cd a; /bin/rm x', '\\rm x', 'sleep 1; kill 123', 'pkill -f "node x"', 'PID=$(ss -tlnp | cut -c1-3); [ -n "$PID" ] && kill $PID', 'if true; then kill 1; fi', 'FOO=1 rm x', 'nohup rm x',
+  'sudo ls', 'bash -c "x"', 'sh -lc x', 'ls | xargs rm', 'find . -name x -delete', 'git reset --hard', 'git -C /r clean -fd', 'git restore a.ts', 'git stash drop', 'git branch -D x', 'git rebase main', 'npm publish', 'systemctl --user stop x', 'echo $(rm x)', 'docker rm x', 'a &\nrm x',
+]) ok(P.irreversibleShellOp(c) !== null, `always asked: ${JSON.stringify(c)}`);
+for (const c of ['npm test', 'node server.mjs', 'grep -rn rm src', 'git status', 'git add rm.ts', 'git commit -m "clean up"', 'git reset', 'git stash', 'git branch x', 'npm run rm-old', 'ls kill', 'bash build.sh', 'systemctl status x', 'docker ps', 'python3 make.py --rm'])
+  ok(P.irreversibleShellOp(c) === null, `not a dead end: ${JSON.stringify(c)}`);
+
+console.log('\nan offer names what it approves');
+for (const [c, want] of [
+  ['npm install express', ['npm install', 'npm']], ['node test.mjs', ['node test.mjs']], ['cd /a && node test.mjs --x 2>&1 | tail -3', ['node test.mjs']], ['python3 -c "x"', []], ['python3 - <<E', []], ['node -e 1', []],
+  ['curl -s http://x/', []], ['git -C /r add x', []], ['git add x y', ['git add']], ['PORT=1 node -e 1', []], ['for f in a; do x; done', []], ['sqlite3 -readonly a.db', ['sqlite3 -readonly', 'sqlite3']],
+]) ok(JSON.stringify(P.shellOffers(c)) === JSON.stringify(want), `offers for ${JSON.stringify(c)}`, JSON.stringify(P.shellOffers(c)));
+
+console.log('\nan edit git can undo does not ask');
+{
+  const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { execFileSync } = await import('node:child_process');
+  const E = await import(join(ROOT, 'dist/edit-scope.js'));
+  const G = await import(join(ROOT, 'dist/tools/readGuard.js'));
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'ayin-edit-')));
+  const repo = join(base, 'repo'); const was = process.cwd();
+  mkdirSync(join(repo, 'src'), { recursive: true });
+  const put = (p, t = 'x\n') => writeFileSync(join(repo, p), t);
+  for (const p of ['clean.ts', 'theirs.ts', 'ours.ts', '.env', 'src/a.ts']) put(p);
+  put('.gitignore', 'secret.txt\nout/\n');
+  const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'ignore' });
+  git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'x');
+  put('theirs.ts', 'work nobody saved\n'); put('untracked.ts'); put('secret.txt'); writeFileSync(join(base, 'outside.ts'), 'x');
+  symlinkSync(join(base, 'outside.ts'), join(repo, 'link.ts')); symlinkSync(join(base, 'nowhere.ts'), join(repo, 'dangling.ts')); symlinkSync(base, join(repo, 'up'));
+  process.chdir(repo);
+  put('ours.ts', 'our edit\n'); G.noteEdit('ours.ts', 'diff'); put('new.ts'); G.noteEdit('new.ts', 'diff');
+  for (const p of ['clean.ts', 'src/a.ts', join(repo, 'clean.ts'), 'brand-new.ts', 'deep/er/new.ts', 'ours.ts', 'new.ts']) ok(E.editIsRecoverable(p), `runs: ${p.replace(base, '')}`);
+  for (const p of ['theirs.ts', 'untracked.ts', 'secret.txt', 'out/x.ts', '.env', '.git/hooks/post-commit', '.github/workflows/x.yml', '../outside.ts', join(base, 'outside.ts'), 'link.ts', 'dangling.ts', 'up/outside.ts', 'src/../../outside.ts', 'up/../clean.ts', '']) ok(!E.editIsRecoverable(p), `asks: ${JSON.stringify(p.replace(base, ''))}`);
+  put('ours.ts', 'and then somebody typed here\n');
+  ok(!E.editIsRecoverable('ours.ts'), 'a file somebody changed after our edit asks again');
+  ok(E.editFolder('src/a.ts') === repo && E.editFolder(join(base, 'outside.ts')) === base && E.editFolder('.env') === null, 'the wider yes is one folder: the start folder, or the file\'s own; none for a dot-file');
+  ok(E.editIsWithin('src/a.ts', repo) && !E.editIsWithin('.env', repo) && !E.editIsWithin('link.ts', repo) && !E.editIsWithin(`${repo}-2/a.ts`, repo), 'an approved folder does not cover dot-files, links out of it or a sibling');
+  process.chdir(base);
+  ok(!E.editIsRecoverable('outside.ts') && !E.editIsRecoverable('fresh.ts'), 'without git nothing is recoverable');
+  process.chdir(was);
+}
+{
+  const src = (await import('node:fs')).readFileSync(join(ROOT, 'src/permissions.ts'), 'utf-8');
+  const at = ['const danger = dangerousShellOp', 'if (READONLY) {', 'if (skipPermissions || HEADLESS) {', 'const noWayBack', 'if (!noWayBack && isWhitelisted', 'editIsRecoverable(primaryValue)', 'await showDialog(\n    `Allow ${tool}?`'].map((s) => src.replace(/\r/g, '').indexOf(s));
+  ok(at.every((x, i) => x > 0 && (i === 0 || x > at[i - 1])), 'the rules are consulted in the documented order', at.join());
+}
+
 console.log('\nread-only shell commands do not ask');
 for (const c of [
   'ls -la ~/data/ 2>/dev/null; echo ===; du -sh ~/data/* 2>/dev/null | sort -rh | head -40; find ~/data -maxdepth 3 -type d | head -80',
@@ -235,6 +296,7 @@ for (const c of [
   const { isReadOnlyShell: reads } = await import(join(ROOT, 'dist/shell-readonly.js'));
   const pre = ['sqlite3 -readonly'];
   ok(reads('grep -n x f; sqlite3 -readonly a.db ".schema" | head -5', pre), 'reads mixed with a command the operator approved do not ask');
+  ok(reads('node test.mjs; echo "exit: $?"; echo $?', ['node test.mjs']) && !reads('echo $x', []) && !reads('echo "$?$(rm x)"', []) && !reads('echo $?`rm x`', []), 'an exit code hides nothing; anything else after a dollar still asks');
   ok(!reads('sqlite3 -readonly a.db "x"; rm f', pre) && !reads('sqlite3 -readonlyx a.db', pre) && !reads('sqlite3 -readonly a.db > f', pre) && !reads('sqlite3 a.db', pre),
     '  → anything else beside it still does');
 }
