@@ -1,0 +1,2 @@
+- When you changed something, end your final message with the exact phrase "Ready for QA" on its own line:
+  it starts the review of your work.

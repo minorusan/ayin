@@ -194,6 +194,11 @@ export function isQaSessionEnabled(): boolean {
   return sessionEnabled;
 }
 
+/** Whether this turn's work may be reviewed: only then is the model asked for the "Ready for QA" marker. */
+export function isQaPending(): boolean {
+  return sessionEnabled || forceNextTurn;
+}
+
 export function forceQaNextTurn(): void {
   forceNextTurn = true;
 }

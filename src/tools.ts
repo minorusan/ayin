@@ -8,7 +8,10 @@
 
 import { log } from './log.js';
 import { isNaamah, inTask } from './modes.js';
+import { HEADLESS } from './ui/headless.js';
 import { arbiterMode, toolWithheld } from './subagents.js';
+import { isQaPending } from './qa/index.js';
+import { isPresenterForcePending, isPresenterSessionEnabled } from './presenter/index.js';
 import { getConfigString, getPrompt } from './prompts.js';
 import { prompts, packagePath } from './prompts-service.js';
 import type { Tool } from './tools/base.js';
@@ -354,6 +357,16 @@ function projectBlock(): string {
   return blocks.length ? `\n${blocks.join('\n\n')}\n` : '';
 }
 
+function modePrompt(): string {
+  if (!inTask()) return getPrompt('modeChat');
+  const reviewed = isQaPending() || isPresenterSessionEnabled() || isPresenterForcePending();
+  return getPrompt('modeTask', {
+    REVIEW: reviewed ? getPrompt('modeTaskReview') : '',
+    // Unattended, the report is all anybody will see. In a conversation it is a reply to someone who watched.
+    REPORT: getPrompt(HEADLESS ? 'modeTaskReport' : 'modeTaskReply'),
+  });
+}
+
 export function toolsSystemPrompt(): string {
   assertLoaded();
   // NATIVE tool declaration: the provider hands the schemas to the runtime, which renders them in its
@@ -363,7 +376,7 @@ export function toolsSystemPrompt(): string {
   // enough to tell the model tools exist, none of the duplication.
   if (toolMode() === 'native') {
     return getPrompt('system', {
-      MODE: getPrompt(inTask() ? 'modeTask' : 'modeChat'),
+      MODE: modePrompt(),
       WORKING_DIR: CWD,
       CONTEXT_TOKENS: String(activeContextTokens() || 16384),
       TOOLS: 'Your tools are declared to the runtime; call them directly.',
@@ -393,7 +406,7 @@ export function toolsSystemPrompt(): string {
   const arbiterNote = arbiterMode() ? `${getPrompt('arbiter', {})}\n\n` : '';
 
   return getPrompt('system', {
-      MODE: getPrompt(inTask() ? 'modeTask' : 'modeChat'),
+      MODE: modePrompt(),
     WORKING_DIR: CWD,
     CONTEXT_TOKENS: String(activeContextTokens() || 16384),
     TOOLS: `${arbiterNote}${toolDefs}`,

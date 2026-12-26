@@ -44,8 +44,7 @@ export const tool: Tool = {
     {
       name: 'summary',
       type: 'string',
-      description: 'What you did or found, in your own words. Someone who did not watch the session should '
-        + 'understand the outcome from this alone. State what you changed, or what you concluded.',
+      description: 'What you did or found, in your own words: the reply the operator reads.',
       required: true,
     },
     {

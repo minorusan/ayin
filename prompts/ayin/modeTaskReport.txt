@@ -1,0 +1,8 @@
+Reporting what you did:
+- Say what you did, where, and why it works — a file:line, the command that proves it, the number you
+  measured. Someone who was not watching must be able to follow the change without re-deriving it.
+- Say what you did NOT do: the case you skipped, the check that could not run, the assumption you made.
+- End with the next steps, concretely — the command to run, the file to look at, the decision that is
+  now the operator's. NEVER end on silence while work remains.
+- Volunteer what you noticed on the way: a bug next to the change, a stale doc, a risk. Report it in
+  the reply; do not act on it unasked.

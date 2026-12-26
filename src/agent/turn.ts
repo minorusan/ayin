@@ -41,7 +41,7 @@ import { beginTurnMode, currentTaskGoal, startTask } from '../modes.js';
 import { setLlmPurpose } from '../timing.js';
 import { st, conversationWindow } from './state.js';
 import { installRunTicker, drainQueuedMessages, handleInterrupt } from './control.js';
-import { dispatchToolCall } from './dispatch.js';
+import { dispatchToolCall, paramPreviewOf } from './dispatch.js';
 import { afterLoop } from './endings.js';
 import { resetCounters } from './facts.js';
 import { resetCallLedger, SHEET_SHARE } from './ledger.js';
@@ -370,6 +370,11 @@ async function runTurn(rawInput: string): Promise<void> {
     if (turn.declined) {
       const said = (parsed.text ?? '').trim();
       if (said) { addMessage('assistant', said); recordReply(said); }
+      // A call and no words: the operator said no and would otherwise get silence. Say what it was about to do.
+      else if (parsed.toolCalls.length) {
+        const next = parsed.toolCalls[0];
+        addMessage('system', `Stopped. Next it would have run: ${next.name}(${paramPreviewOf(next.params)})`);
+      }
       log('INFO', 'declined_answered', { chars: String(said.length), hadToolCall: String(parsed.toolCalls.length > 0) });
       setAgentStatus('');
       return;

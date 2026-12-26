@@ -1110,6 +1110,10 @@ console.log('\nchat or task: a TUI turn is a conversation until it becomes a tas
   const turnSrc = readFileSync(join(DIST, '..', 'src', 'agent', 'turn.ts'), 'utf-8');
   const known = turnSrc.indexOf('await refreshActiveModel()');
   ok(known > 0 && known < turnSrc.indexOf('buildMessages(round'), 'the model is known before the first prompt is built for it');
+  ok(/HEADLESS \? 'modeTaskReport' : 'modeTaskReply'/.test(readFileSync(join(DIST, '..', 'src', 'tools.ts'), 'utf-8')), 'a report is written for whoever reads it: unattended or in the conversation');
+  ok(/Stopped\. Next it would have run/.test(turnSrc), 'a declined call answered by another call is not silence');
+  ok(!/Ready for QA/.test(readFileSync(join(DIST, '..', 'prompts', 'ayin', 'modeTask.txt'), 'utf-8')) && /reviewed \? getPrompt\('modeTaskReview'\)/.test(readFileSync(join(DIST, '..', 'src', 'tools.ts'), 'utf-8')),
+    'the review marker is asked for only when a review can run');
   ok(/if \(turn\.declined\) \{[\s\S]{0,200}recordReply\(said\)/.test(turnSrc), 'the answer to a declined call is on record, so /resume brings back both sides');
   ok(/beginTurnMode\(userInput\)/.test(turnSrc) && /by: 'plan'/.test(turnSrc), 'every turn resets the mode, and a written plan is a task');
 }

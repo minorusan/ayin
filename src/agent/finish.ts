@@ -6,7 +6,7 @@
 import { writeFileSync } from 'node:fs';
 import { renderToolResult } from '../llm/manager.js';
 import { pushMessage } from '../summary.js';
-import { addMessage } from '../ui.js';
+import { addMessage, HEADLESS } from '../ui.js';
 import { log } from '../log.js';
 import { skepticInjection, inSkepticPass, closeSkepticPass } from '../skeptic-pass.js';
 import { st } from './state.js';
@@ -297,7 +297,8 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
     }
   }
   const named = changed.filter((f) => f.path);
-  const evidence = named.length
+  // A person who watched needs the list when there is one, not a note that there is none.
+  const evidence = !named.length && !HEADLESS ? '' : named.length
     ? `\n\nFiles changed (${named.length}):\n${named.map((f) => `  - ${f.path}${f.exists ? '' : ' (deleted)'}`).join('\n')}`
     : treeUnreadable
       // Saying "no files were changed" here, with no repository to read, is the lie this whole

@@ -1000,7 +1000,11 @@ So a **TUI turn starts as chat**:
 - The system prompt's `{{MODE}}` is `modeChat.txt`.
 
 The turn becomes a **task**, where all the guards apply, `finish` is offered, `start_task` is withheld and
-`{{MODE}}` is `modeTask.txt` (the finish contract and the reporting rules), in any of these ways:
+`{{MODE}}` is `modeTask.txt` (the finish contract), in any of these ways. Its reporting rules differ by
+reader: headless gets `modeTaskReport.txt` (the report is all anybody will see), a conversation gets
+`modeTaskReply.txt` (the summary is a reply to someone who watched), and there `finish` adds the list of
+changed files only when there is one. Asked to write "for someone who was not watching", the model closed
+interactive tasks with a 1,200-character paragraph of paths and flags. The ways in:
 
 - the model calls `start_task(goal)` (`agent/dispatch.ts`, logged `task_started by=model`, shown as `▶ task: …`);
 - the operator types `/task <message>` (`by=operator`);
@@ -3707,8 +3711,9 @@ of three things is true of the final message — it is big (≥ `qaMinAnswerChar
 with a completion verb, or it contains the literal phrase **"Ready for QA"**. "Files changed" always
 matters — without it the gate would fire on ordinary questions and burn GPU for nothing — but a short,
 honest closing message ("Done." / "Fixed the typo.") satisfies neither the length nor the wording
-heuristic and was going unreviewed for no better reason than being terse. `system.txt` instructs the
-model to end a completed turn with that exact phrase for precisely this case; same shape as plan mode's
+heuristic and was going unreviewed for no better reason than being terse. `modeTaskReview.txt` instructs the
+model to end a completed turn with that exact phrase for precisely this case, and is in the prompt only while
+QA or Presenter is on or forced for the turn (otherwise every report ended in a ritual nobody read); same shape as plan mode's
 explicit `/planthis` marker — one unambiguous phrase instead of a heuristic — and matched
 case-insensitively anywhere in the message, not just its head.
 
@@ -6400,7 +6405,8 @@ reader does not model (substitution, variables, comments, braces, heredocs, a re
 **A "no" is answered by the agent, in the conversation.** The refused call stays in the window with
 `declined.txt` as its result, and one more round lets the model reply; that reply ends the turn
 (`turn.declined`), is recorded like any other (`recordReply`, or `/resume` would bring back the operator's side
-only), and a call beside it is not run. It used to be a separate context-free model call filling
+only), and a call beside it is not run. A reply that is a call and no words is answered with
+`Stopped. Next it would have run: …`: the operator said no and used to get silence. It used to be a separate context-free model call filling
 in a three-point form, and the refused call was in no history. **Headless mode auto-approves** so unattended runs
 can finish — see the warning in `SETUP.md`.
 
