@@ -518,7 +518,7 @@ function domainsOfFile(store: IndulgeStore, file: string): string[] {
  * Same gate, different notation. A structured citation is easier for a model to emit correctly; it is
  * not easier to get away with.
  */
-function citationsFromJson(repoPath: string, raw: string): { citations: Citation[]; rejected: number } {
+export function citationsFromJson(repoPath: string, raw: string): { citations: Citation[]; rejected: number } {
   let rows: Array<{ path?: string; from?: number; to?: number }>;
   try { rows = JSON.parse(raw) as typeof rows; } catch { return { citations: [], rejected: 0 }; }
   if (!Array.isArray(rows)) return { citations: [], rejected: 0 };

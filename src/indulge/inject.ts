@@ -24,15 +24,16 @@
  * rather than permanent, and it never churns the KV-cached prefix.
  */
 
-import { relative, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, relative, resolve } from 'node:path';
 import { log } from '../log.js';
 import { currentTrace, trace } from '../trace.js';
 import { isCorpusInjection } from '../modes.js';
-import { chunksByIds, embedQuery, embedStats, hasUsableVectors, loadVectors, vectorSearch, liveVectors, QUERY_TIMEOUT_MS } from './embed.js';
+import { chunksByIds, embedQueryFor, embedStats, hasUsableVectors, loadVectors, vectorSearch, liveVectors, QUERY_TIMEOUT_MS } from './embed.js';
 import { buildLexicon, canGate, lookupNames, type NameHit } from './lexicon.js';
 import { rerank, rerankCandidates, rerankEnabled, rerankFloor } from './rerank.js';
 import { assessChunk } from './staleness.js';
-import { citeLabel, openStore, type Chunk } from './store.js';
+import { citationBase, citeLabel, openStore, type Chunk } from './store.js';
 
 /** Two is a nudge; five is a briefing nobody asked for. */
 const MAX_CHUNKS = 2;
@@ -231,6 +232,16 @@ export async function corpusSearch(repoPath: string, query: string, limit = 3): 
   return tracedAsync('rag.search', { query: query.slice(0, 200), limit }, () => corpusSearchInner(repoPath, query, limit), searchMeasure);
 }
 
+/** Every file a note cites is still in this checkout. One stat per file, however many notes cite it. */
+function onDisk(repoPath: string): (c: Chunk) => boolean {
+  const seen = new Map<string, boolean>();
+  return (c) => c.citations.every((x) => {
+    const path = join(citationBase(repoPath, x), x.path);
+    if (!seen.has(path)) seen.set(path, existsSync(path));
+    return seen.get(path)!;
+  });
+}
+
 async function corpusSearchInner(repoPath: string, query: string, limit = 3): Promise<string> {
   const store = openStore(repoPath);
   if (!store.exists()) {
@@ -249,7 +260,11 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
   // Rejected chunks never reach a prompt. The audit's whole purpose is that a chunk it condemned
   // stops being retrieved — leaving them in and merely marking them would mean the corpus still
   // hands the agent something already judged not worth reading.
-  const all = store.chunks().filter((c) => c.qa?.verdict !== 'reject');
+  // A note on a deleted file is history. Ranked with the rest it took slots from notes on code that exists
+  // (a third of one corpus, built on other branches), so it is searched only when nothing else is left.
+  const kept = store.chunks().filter((c) => c.qa?.verdict !== 'reject');
+  const here = kept.filter(onDisk(repoPath));
+  const all = here.length ? here : kept;
   const named = lookupNames(buildLexicon(all), query);
 
   // Only a STRONG name match may restrict the field. Measured: "how does it figure out where the
@@ -277,7 +292,9 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
   let belowFloor = '';
   if (hasUsableVectors(store)) {
     try {
-      const qv = await embedQuery(query);
+      const live = new Set(all.map((c) => c.chunkId));
+      const vectors = liveVectors(store).filter((v) => live.has(v.chunkId));
+      const qv = await embedQueryFor(vectors, query);
       // A WIDER NET WHEN A RERANKER WILL NARROW IT. The cheap stages only have to get the answer
       // into the shortlist; measured, the right chunk for an assembly question sat at cosine #25, so
       // asking cosine for `limit` and stopping there is what buried it.
@@ -292,7 +309,7 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
       // Coarse-to-fine still holds; what changed is which stage decides. Cosine used to be final, so
       // scoping before it was both cheaper and more accurate. Now cosine only has to get the answer
       // into the window, and every filter above it can only lose.
-      const hits = vectorSearch(liveVectors(store), qv, {
+      const hits = vectorSearch(vectors, qv, {
         limit: wide,
         within: strongIds.size ? strongIds : undefined,
         ...(rerankEnabled() ? { topDomains: Number.MAX_SAFE_INTEGER } : {}),

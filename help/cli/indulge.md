@@ -9,8 +9,9 @@ else. `ayin indulge --import --server <host:port>` fetches this repo's corpus fr
 `GET /corpus` + `GET /corpus/<key>.tgz` and installs it through the same identity check a local
 `--import` runs — a corpus built for another project is refused, not merged. The corpus key is derived
 from the repo's identity, so no negotiation is needed: if the server has one for this repo, it is under
-the same name. Vectors are deliberately left behind (they are only comparable to vectors from the same
-embedding model); run `ayin indulge --embed` afterwards to rebuild them here, which is minutes of CPU.
+the same name. Vectors come along and are used when both machines have the same embedding model. From then
+on each ayin session in the repo checks the server at start and every half hour and pulls a newer build,
+unless notes were added here since.
 
 Half of what an engineer needs tomorrow is not in the repository. `ayin indulge --jira PROJ-42` takes an
 EPIC, reads it and every ticket under it, writes each as a document **inside the corpus** (never into your
@@ -53,14 +54,17 @@ minute, or by `ayin indulge --resume`; a failing step backs off and stops after 
     --import <dir>           install a corpus built elsewhere
     --server <host:port>     pull this repo's corpus from a corpus server and install it (with or
                              without --import). The key is identity-derived, so the corpus this repo
-                             needs has the same name on the server; vectors are not shipped — re-run
-                             --embed locally afterwards
+                             needs has the same name on the server. After that, ayin pulls newer
+                             builds by itself whenever it runs in this repo
+    --sync                   pull a newer build now, from the same server
     --deep                   full investigation per question, slower and more thorough
+    --per-file               ask about one file at a time, by --categories; the default writes notes
+                             from groups of related files
     --restart                discard the existing corpus and rebuild (default resumes)
     --depth <n>              reference-walk depth (default 3)
     --max-files <n>          cap discovered files per domain
     --max-questions <n>      cap answers processed this run
-    --categories '["a","b"]' angles to ask about; five ship tuned, any other name still works
+    --categories '["a","b"]' angles for --per-file; five ship tuned, any other name still works
     --jira <EPIC-KEY>        read that epic and its tickets into the corpus's "jira" domain
     --per-ticket <n>         questions asked of each ticket (default 4)
     --about "<topic>"        plan the domains + focus from a topic, then build (as a job)

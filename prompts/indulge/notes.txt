@@ -1,0 +1,23 @@
+{{SOURCES}}
+
+You are writing search notes on the code above for developers who will change it and have not read it.
+
+Write up to {{MAX}} notes. Start from these files, and follow the calls into the others: {{PART}}
+
+A note is one question and its answer.
+
+QUESTION: what such a developer would type into a search box: how something works from trigger to
+effect, what decides it, where it is stored, what has to be touched to add another one. It names the
+feature in plain words, so it is found by someone who does not know the class names.
+
+ANSWER: opens with the fact. Names every class, method, field and value involved, in the order they
+run, across files. At most 600 characters. Only what the code above shows.
+
+Skip what a declaration already says (a type, a modifier, a constant). No yes/no questions, no advice,
+no line numbers in the text.
+
+Reply with JSON only:
+
+{"notes":[{"q":"…","a":"…","cite":[{"path":"<path as shown above>","from":<line>,"to":<line>}]}]}
+
+`cite` holds one entry per place the answer rests on. A note without lines that prove it is discarded.

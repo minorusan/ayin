@@ -92,6 +92,13 @@ on CPU in milliseconds, and takes no GPU authority. **A vector is only comparabl
 same model**: mismatched dimensions crash (lucky), matching dimensions produce confident garbage
 silently. So every vector records its model, and vectors never travel — chunks do.
 
+**What a vector is made of.** The names of the files a note is about, then its question and answer, with
+the task prefix `nomic-embed-text` was trained on. Vectors record their form; the two forms are never
+ranked together, so after an upgrade the old vectors serve until `--embed` has replaced half of them.
+
+**Notes on deleted files are not ranked** while any other note exists. They used to be marked and shown
+last, after they had already taken a place among the results.
+
 ### `#<query>` — the same store with every stage taken off (`indulge/probe.ts`)
 
 The pipeline above cannot be debugged from its own output. Names gate, domains gate, cosine ranks, a
@@ -513,6 +520,36 @@ provider: openai (this build only — the interactive agent is unchanged)
 
 ---
 
+## Notes from related files together (`notes.ts`), the default
+
+With a window of 32k tokens or more, a build does not ask about one file at a time. Files that name each
+other are put in groups of about 40,000 characters. Each call covers part of one group (about 22,000
+characters, given as files and line ranges) and writes question, answer and citations in one reply.
+
+**Why.** The per-file path produced true, small notes: what a method returns, what a constructor stores.
+Measured with 30 developer questions, written from the code by an agent that had seen no corpus, and
+scored by how many of the facts a right answer needs are in the first 3,500 characters of notes found:
+
+| notes | written by | facts found | questions fully covered |
+|---|---|---|---|
+| one file at a time | an earlier 27B model | 25-27% | 2-3 of 30 |
+| groups of 40,000 characters | a newer 30B model | 67% | 13 of 30 |
+| groups of 120,000 characters | the same 30B model | 59% | 12 of 30 |
+
+The first row also had a different model and the older question prompts, so not all of the gain is the
+grouping. Between the two sizes only the size differs, and bigger did not find more: the window decides
+whether a group fits, not how large it should be.
+
+**Cost.** The sources come first and are the same in every call of a group, so only its first call reads
+them. 64 files took 12 minutes.
+
+**Which files.** Those of the domains named in this run, not everything the store has ever held. A part
+is asked once; changed source makes it a new part. Older notes stay: with them left in, the result was
+about the same (60% against 62%, on an unfinished build).
+
+`--per-file` is the old path, and the only one that uses `--categories`. Smaller windows and `--deep` take
+it too.
+
 ## Categories are angles, and you invent them
 
 ```
@@ -560,10 +597,20 @@ and any other machine installs from it:
 needs carries the same name on the server as it would here. When the server does not have it, its own
 inventory is printed — "which corpora exist" is the next question anyone would ask.
 
-**Vectors are not shipped by default.** They are derived data, and only comparable to vectors from the
-SAME embedding model: mismatched dimensions crash, matching ones return confident nonsense. `chunks/` is
-the portable asset. Re-embed on arrival (`ayin indulge --embed`) — minutes of CPU, and the closing line
-of an import says so.
+**The client asks for the vectors.** They are only comparable to vectors from the SAME embedding model,
+and each record names its model, so foreign ones are ignored; then `ayin indulge --embed` makes local ones.
+
+**It stays fresh by itself** (`sync.ts`). A pull leaves `synced.json` in the store: the server, the key and
+which build it was. While it is there, each ayin session in the repo asks the server at start and every
+half hour, and pulls a newer build in a child process. `--sync` does the same by hand. A build is identified
+by time, counts and sizes together, because a re-embed changes only the vectors.
+
+- A corpus built on this machine has no `synced.json`: nothing automatic touches it.
+- Notes added here since the pull stop the automatic replacement; `--import --server` replaces them on
+  request and keeps them aside.
+- The new corpus is complete before the old one moves, so an interruption leaves one or the other whole.
+  One earlier pulled copy is kept.
+- A server that does not answer is silent: a laptop is often away from it.
 
 **Nothing about the server is trusted.** The download goes through the same `importCorpus` a local
 `--import` uses, so the identity check that refuses another project's corpus still runs, and the

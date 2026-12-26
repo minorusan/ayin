@@ -100,6 +100,23 @@ function isAncestor(repoPath: string, commit: string): boolean | null {
 }
 
 /**
+ * How many chunks cite a file whose bytes are different here, or gone. Each file is hashed once and git is
+ * never asked: assessing 5,500 chunks one by one took two minutes, nearly all of it starting git.
+ */
+export function countChanged(repoPath: string, chunks: Chunk[]): number {
+  const shas = new Map<string, string>();
+  const shaOf = (file: string): string => {
+    let sha = shas.get(file);
+    if (sha === undefined) {
+      try { sha = blobSha(readFileSync(file)); } catch { sha = ''; }
+      shas.set(file, sha);
+    }
+    return sha;
+  };
+  return chunks.filter((k) => k.citations.some((c) => shaOf(join(citationBase(repoPath, c), c.path)) !== c.sha)).length;
+}
+
+/**
  * Assess one chunk against the repo as it is right now.
  *
  * Cheap enough to run per injected chunk: one hash per cited file, and at most three short git calls

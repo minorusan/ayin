@@ -20,20 +20,23 @@ import { parseList } from './args.js';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { answerQuestions } from './answer.js';
 import { languageFor } from '../entangle/index.js';
 import { discoverDomain, isTestFile } from './discover.js';
 import { embedCorpus } from './embed.js';
+import { canGroup, writeNotes } from './notes.js';
 import { generateQuestions } from './questions.js';
+import { refreshActiveModel } from '../llm/manager.js';
 import { writeReport } from './report.js';
 import { recordAnswer, recordPrompt, recordTool } from '../session-record.js';
 import { initSession } from '../session-store.js';
-import { assessChunk } from './staleness.js';
+import { assessChunk, countChanged } from './staleness.js';
 import { followRename } from './renames.js';
 import { JIRA_DOMAIN, runJiraIndulge } from './jira.js';
 import { MAX_EPIC_CHILDREN } from '../tools/connectors/jira/client.js';
 import { detectVendorRoots } from './vendor.js';
+import { buildOf, isPristine, lockSync, newerBuild, readSynced, serverBase, writeSynced, type ServedBuild } from './sync.js';
 import { CATEGORIES, openStore, StoreLockedError, type Category, type Chunk, type Manifest, type Stage, sameProject, repoKey, repoIdentity } from './store.js';
 
 const out = (line = ''): void => { process.stdout.write(`${line}\n`); };
@@ -67,10 +70,14 @@ export interface IndulgeArgs {
   update?: boolean;
   embedOnly: boolean;
   deep: boolean;
+  /** `--per-file`: one file at a time, by angle, instead of notes from groups of related files. */
+  perFile?: boolean;
   importFrom?: string;
   /** `host:port` of a corpus server (`GET /corpus`, `GET /corpus/<key>.tgz`). No default: this repo is
    *  public and an address belongs in the operator's config or on their command line, never in source. */
   server?: string;
+  /** `--sync`: pull again from the server this corpus came from. */
+  sync?: boolean;
   /** `--corpus <key>`: take THIS corpus from the server, whatever the identity match says. */
   corpusKey?: string;
   maxDepth?: number;
@@ -185,9 +192,11 @@ export function parseArgs(argv: string[]): { args: IndulgeArgs; errors: string[]
       case '--restart': args.restart = true; break;
       case '--import': args.importFrom = optionalValue(); break;
       case '--server': case '--from-server': args.server = value(); break;
+      case '--sync': args.sync = true; break;
       case '--corpus': args.corpusKey = value(); break;
       case '--embed': args.embedOnly = true; break;
       case '--deep': args.deep = true; break;
+      case '--per-file': args.perFile = true; break;
       case '--depth': args.maxDepth = num(value(), 'depth'); break;
       case '--max-files': args.maxFiles = num(value(), 'max-files'); break;
       case '--keep-vendor': case '--include-vendor': args.keepVendor = true; break;
@@ -266,8 +275,10 @@ const USAGE = [
   '  ayin indulge --jira PROJ-42  an EPIC' + "'" + `s tickets become corpus under the "jira" domain`,
   '       --per-ticket N          questions per ticket (default 4)',
   '',
+  '  --sync                       pull a newer build from the server this corpus came from',
   '  --import <dir>               install a corpus built elsewhere (an overnight box -> laptop)',
   '  --deep                       full explore investigation per question (~8x slower, more thorough)',
+  '  --per-file                   ask about one file at a time, by --categories (default: related files together)',
   '  --restart                    discard the corpus and rebuild (default is RESUME)',
   '  --depth N                    reference-walk depth (default 3)',
   '  --max-files N                cap discovered files per domain',
@@ -841,21 +852,20 @@ export function pickCorpus(
  * server does not have it, its own list is printed rather than a 404, because "which corpora exist" is
  * the next question the operator would ask.
  *
- * Vectors are NOT part of what a server sends by default: they are only comparable to vectors from the
- * same embedding model, and re-embedding here costs minutes of CPU (`indulge --embed`). The download is
- * a fraction of the size for it.
+ * Vectors are asked for: every one names its model, so foreign ones are ignored rather than compared, and
+ * with the same model on both machines the corpus works the moment it lands.
  *
  * The archive lands in a temp file and goes through the SAME `importCorpus` a local `--import` uses, so
  * the identity check that refuses another project's corpus still runs. Nothing here trusts the server.
  */
 async function importFromServer(repoPath: string, server: string, wanted?: string): Promise<number> {
-  const base = /^https?:\/\//.test(server) ? server.replace(/\/+$/, '') : `http://${server.replace(/\/+$/, '')}`;
+  const base = serverBase(server);
   const mine = repoIdentity(repoPath);
   out(`corpus server ${base}`);
   out(`  this repo: ${mine.kind} ${mine.value}`);
   out(`  corpus key here: ${mine.key}`);
 
-  interface Listing { corpora?: Array<{ key: string; bytes?: number; chunks?: number; updated?: string; identity?: { value?: string } }> }
+  interface Listing { corpora?: Array<ServedBuild & { identity?: { value?: string } }> }
   let listing: Listing | null = null;
   try {
     const res = await fetch(`${base}/corpus`, { signal: AbortSignal.timeout(15_000) });
@@ -891,7 +901,7 @@ async function importFromServer(repoPath: string, server: string, wanted?: strin
 
   const tmp = join(tmpdir(), `ayin-corpus-${key}-${process.pid}.tgz`);
   try {
-    const res = await fetch(`${base}/corpus/${encodeURIComponent(key)}.tgz`, { signal: AbortSignal.timeout(15 * 60_000) });
+    const res = await fetch(`${base}/corpus/${encodeURIComponent(key)}.tgz?vectors=1`, { signal: AbortSignal.timeout(15 * 60_000) });
     if (!res.ok || !res.body) { out(`  download failed: HTTP ${res.status}`); return 2; }
     // PROGRESS ON THE TERMINAL. A silent multi-megabyte download over a LAN is indistinguishable from a
     // hung one, and the only move a watching operator has then is Ctrl+C on a job that was working.
@@ -917,13 +927,35 @@ async function importFromServer(repoPath: string, server: string, wanted?: strin
     return 2;
   }
 
-  const code = importCorpus(repoPath, tmp);
-  try { rmSync(tmp, { force: true }); } catch { /* the OS will */ }
-  if (code === 0) out('Vectors were not shipped (they are model-specific) — run `ayin indulge --embed` here.');
-  return code;
+  const release = lockSync(openStore(repoPath).dir);
+  if (!release) { out('  another session is installing it already.'); rmSync(tmp, { force: true }); return 4; }
+  try {
+    const code = importCorpus(repoPath, tmp, { server, key, build: buildOf(pick) });
+    if (code !== 0) return code;
+    const { embedModel, liveVectors } = await import('./embed.js');
+    const usable = liveVectors(openStore(repoPath)).filter((v) => v.model === embedModel()).length;
+    out(usable
+      ? `${usable} vector(s) came with it. New builds are pulled by themselves from now on, whenever ayin runs here.`
+      : `Its vectors are not from ${embedModel()}, the embedding model here: run \`ayin indulge --embed\`.`);
+    return 0;
+  } finally { release(); rmSync(tmp, { force: true }); }
 }
 
-function importCorpus(repoPath: string, from: string): number {
+/** `--sync`: pull again from the server this corpus came from, if it has a newer build. */
+async function syncCorpus(repoPath: string): Promise<number> {
+  const synced = readSynced(openStore(repoPath).dir);
+  if (!synced) { out('This corpus did not come from a server. Pull one first: ayin indulge --import --server <host:port>'); return 2; }
+  const n = await newerBuild(repoPath);
+  if (!n) {
+    out(isPristine(openStore(repoPath).dir)
+      ? `Nothing newer on ${synced.server} (or it did not answer).`
+      : `Notes were added here since the pull, so it is not replaced. To replace it: ayin indulge --import --server ${synced.server}`);
+    return 0;
+  }
+  return importFromServer(repoPath, synced.server, synced.key);
+}
+
+function importCorpus(repoPath: string, from: string, pulled?: { server: string; key: string; build: string }): number {
   const found = unpacked(from);
   if (!found) {
     out(`Not a corpus: ${resolve(from)} (no manifest.json)`);
@@ -966,31 +998,46 @@ function importCorpus(repoPath: string, from: string): number {
   // get on with something else. Refusing to merge is still right; refusing to proceed is not.
   //
   // The old corpus keeps its content under a timestamped name, so a bad import costs one `mv` back.
-  if (existsSync(store.dir)) {
-    const aside = `${store.dir}.bak-${new Date().toISOString().replace(/[:.]/g, '').replace(/-/g, '').slice(0, 15)}-import`;
-    renameSync(store.dir, aside);
-    out(`the corpus already here was moved aside → ${aside}`);
-    out('nothing was merged; restore it with mv if this import was a mistake.');
-  }
-
+  //
+  // The new one is complete BEFORE the old one moves: a session searching meanwhile, or a power cut,
+  // finds one whole corpus or the other.
   mkdirSync(dirname(store.dir), { recursive: true });
-  cpSync(src, store.dir, { recursive: true });
+  const incomingDir = `${store.dir}.incoming`;
+  rmSync(incomingDir, { recursive: true, force: true });
+  cpSync(src, incomingDir, { recursive: true });
 
   // RE-KEY to this machine's identity. The copied manifest still carries the building machine's key
   // and remote; leaving them would make every later run compare against a repo this tree is not, and
   // the next import would refuse the corpus it just installed.
-  try {
-    const mf = join(store.dir, 'manifest.json');
-    const m = JSON.parse(readFileSync(mf, 'utf-8')) as Manifest;
-    m.identity = mine;
-    m.repoKey = mine.key;
-    writeFileSync(mf, `${JSON.stringify(m, null, 2)}\n`, 'utf-8');
-  } catch { /* a manifest that cannot be re-keyed still imports; the note above already said why */ }
+  const mf = join(incomingDir, 'manifest.json');
+  const m = JSON.parse(readFileSync(mf, 'utf-8')) as Manifest;
+  m.identity = mine;
+  m.repoKey = mine.key;
+  writeFileSync(mf, `${JSON.stringify(m, null, 2)}\n`, 'utf-8');
+  rmSync(join(incomingDir, 'synced.json'), { force: true });
+  if (pulled) {
+    writeSynced(incomingDir, { ...pulled, chunks: readdirSync(join(incomingDir, 'chunks')).length, at: new Date().toISOString() });
+  }
+
+  if (existsSync(store.dir)) {
+    // A pulled copy nobody added to still exists on its server, so one spare is enough. Anything else is
+    // somebody's model time and is never removed.
+    const spare = pulled !== undefined && isPristine(store.dir);
+    const aside = `${store.dir}.bak-${new Date().toISOString().replace(/[:.]/g, '').replace(/-/g, '').slice(0, 18)}-${spare ? 'pulled' : 'import'}`;
+    renameSync(store.dir, aside);
+    out(`the corpus already here was moved aside → ${aside}`);
+    out('nothing was merged; restore it with mv if this import was a mistake.');
+    if (spare) {
+      const root = dirname(store.dir);
+      const old = readdirSync(root).filter((n) => n.startsWith(`${basename(store.dir)}.bak-`) && n.endsWith('-pulled') && join(root, n) !== aside);
+      for (const n of old) rmSync(join(root, n), { recursive: true, force: true });
+    }
+  }
+  renameSync(incomingDir, store.dir);
 
   const after = openStore(repoPath);
   const chunks = after.chunks();
-  let stale = 0;
-  for (const c of chunks) if (assessChunk(repoPath, c).state !== 'fresh') stale++;
+  const stale = countChanged(repoPath, chunks);
   out(`installed ${chunks.length} chunk(s) → ${after.dir}`);
   out(stale
     ? `${stale} of them describe code that has changed in this checkout — those are labelled STALE when used.`
@@ -1201,6 +1248,7 @@ export async function runIndulge(argv: string[]): Promise<number> {
   // `--server` IMPLIES an import: `ayin indulge --import --server host:port` is what the operator types,
   // and `--import` there carries no path. Checked first so a bare `--import` with no value cannot be
   // read as a directory called "--server".
+  if (args.sync) return await syncCorpus(repoPath);
   if (args.server) return await importFromServer(repoPath, args.server, args.corpusKey);
   if (args.importFrom) return importCorpus(repoPath, args.importFrom);
 
@@ -1241,7 +1289,9 @@ export async function runIndulge(argv: string[]): Promise<number> {
     recordAnswer(`indulge --embed · ${r.embedded} embedded · ${r.skipped} already done · ${r.failed} failed · model ${r.model}`);
     out(`model: ${r.model} — vectors are only comparable to others from this same model.`);
     out(`session ${embedSession}`);
-    return r.failed && !r.embedded ? 1 : 0;
+    // Any failure fails the step, so a job retries it. What did embed is kept.
+    if (r.failed) out('some notes have no vector yet — run --embed again; it continues from here.');
+    return r.failed ? 1 : 0;
   }
 
   const store = openStore(repoPath);
@@ -1437,6 +1487,51 @@ export async function runIndulge(argv: string[]): Promise<number> {
     const ordered = [...depthByPath.keys()].sort((a, b) =>
       (depthByPath.get(a) ?? 99) - (depthByPath.get(b) ?? 99) || a.localeCompare(b));
 
+    const finish = (made: string): number => {
+      // ── the deliverable ────────────────────────────────────────────────────────
+      // Close the run BEFORE writing the report: `endRun` stamps the run's totals from disk, and the
+      // report renders the manifest. Writing it first published a run row reading `running · 0 chunks`
+      // in a document whose whole job is to be an accurate account of the night.
+      progress('report', 0, 1, 'writing');
+      store.endRun(runId, stopping ? 'interrupted' : 'finished');
+      const r = writeReport({ store, repoPath });
+      const totals = store.totals();
+      out();
+      out(`report  ${r.path}`);
+      out(`corpus  ${totals.chunks} chunk(s) · ${totals.answered} answered · ${totals.failed} unproven · ${totals.pending} still pending`);
+      if (stopping) out('Stopped early — re-run to continue where this left off.');
+      // The one line worth finding later: what this night actually produced.
+      recordAnswer(`indulge ${stopping ? 'INTERRUPTED' : 'finished'} · domains ${args.domains.join(',')}`
+        + ` · ${made} · ${totals.chunks} chunk(s) · ${totals.answered} answered · ${totals.failed} unproven`
+        + ` · ${totals.pending} pending · report ${r.path}`);
+      out(`session ${sessionId} — the run is logged in ~/.ayin-cli/sessions/${sessionId}.jsonl`);
+      return 0;
+    };
+
+    // ── related files together, when the model has room for them ─────────────────
+    await refreshActiveModel();
+    if (!args.perFile && !args.deep && canGroup()) {
+      // The files of THIS run's domains. The store also holds every earlier domain's, and those runs are done.
+      const names = new Set([...args.domains.map((d) => (d.lastIndexOf('@') > 0 ? d.slice(0, d.lastIndexOf('@')).trim() : d)), ...(diffSeeds.length ? [DIFF_DOMAIN] : [])]);
+      const mine = [...new Set(store.files().filter((f) => names.has(f.domain)).map((f) => f.path))];
+      out();
+      out(`[notes]  ${mine.length} file(s), related ones together`);
+      if (args.categories?.length) out('  --categories is for --per-file; these notes are not split by angle');
+      const n = await writeNotes({
+        store, repoPath, files: mine, limit: args.maxQuestions, onStatus: status, shouldStop,
+        onProgress: (done, total, current) => {
+          progress('answer', done, total, current);
+          const elapsed = Date.now() - runStart;
+          if (done > 0 && done < total) out(`  ${dur(elapsed)} elapsed · ~${dur((elapsed / done) * (total - done))} left`);
+        },
+      });
+      recordTool('indulge:notes', `limit=${args.maxQuestions ?? 'none'}`, JSON.stringify(n));
+      out();
+      out(`  ${n.written} note(s) from ${n.calls} call(s) · ${n.unproven} without proof (not stored)`
+        + `${n.skipped ? ` · ${n.skipped} already done` : ''}${n.failedCalls ? ` · ${n.failedCalls} call(s) FAILED — run again to retry them` : ''}`);
+      return finish(`${n.written} note(s)`);
+    }
+
     out();
     out(`[questions + answers]  ${ordered.length} file(s), ${BATCH} at a time, seeds first`);
     const q = { generated: 0, duplicates: 0, skipped: 0, calls: 0, targets: 0, files: 0, stopped: false };
@@ -1494,24 +1589,7 @@ export async function runIndulge(argv: string[]): Promise<number> {
       + `${q.duplicates ? `, ${q.duplicates} already known` : ''}${q.skipped ? `, ${q.skipped} skipped (already generated)` : ''}`);
     out(`  ${a.answered} answered · ${a.failed} unproven (not stored) · ${a.rejectedCitations} citation(s) rejected`);
 
-    // ── the deliverable ────────────────────────────────────────────────────────
-    // Close the run BEFORE writing the report: `endRun` stamps the run's totals from disk, and the
-    // report renders the manifest. Writing it first published a run row reading `running · 0 chunks`
-    // in a document whose whole job is to be an accurate account of the night.
-    progress('report', 0, 1, 'writing');
-    store.endRun(runId, stopping ? 'interrupted' : 'finished');
-    const r = writeReport({ store, repoPath });
-    const totals = store.totals();
-    out();
-    out(`report  ${r.path}`);
-    out(`corpus  ${totals.chunks} chunk(s) · ${totals.answered} answered · ${totals.failed} unproven · ${totals.pending} still pending`);
-    if (stopping) out('Stopped early — re-run to continue where this left off.');
-    // The one line worth finding later: what this night actually produced.
-    recordAnswer(`indulge ${stopping ? 'INTERRUPTED' : 'finished'} · domains ${args.domains.join(',')}`
-      + ` · ${totals.chunks} chunk(s) · ${totals.answered} answered · ${totals.failed} unproven`
-      + ` · ${totals.pending} pending · report ${r.path}`);
-    out(`session ${sessionId} — the run is logged in ~/.ayin-cli/sessions/${sessionId}.jsonl`);
-    return 0;
+    return finish(`${a.answered} answered`);
   } catch (err) {
     // The run stays `running` in the manifest only until the next run adopts it, which is what makes
     // a crash indistinguishable from a kill: both resume.

@@ -20,7 +20,7 @@
  * "nothing is near your query", which is the one thing it must never say by accident.
  */
 
-import { cosine, embedModel, embedQuery, liveVectors } from './embed.js';
+import { cosine, embedModel, embedQueryFor, liveVectors } from './embed.js';
 import { openStore, type Chunk } from './store.js';
 
 export interface ProbeHit {
@@ -63,7 +63,7 @@ export async function probeEmbeddings(repoPath: string, query: string, limit = 5
     throw new Error(`no vectors under "${model}" for this corpus (${chunks.length} chunk(s)) — run: ayin indulge --embed`);
   }
 
-  const qv = await embedQuery(query, model);
+  const qv = await embedQueryFor(vectors, query, model);
 
   const byId = new Map(chunks.map((c) => [c.chunkId, c]));
   const hits = vectors

@@ -5728,6 +5728,10 @@ structural and **may match nothing in the repo** — in which case indulge recor
 stops. It never invents a file list to have something to work with; a corpus containing invented
 files is worse than no corpus, because it is confidently wrong at retrieval time.
 
+**By default questions and answers are written together, from groups of related files** (`notes.ts`,
+docs/INDULGE.md "Notes from related files together"). The stages below describe `--per-file`, which also
+serves small windows and `--deep`.
+
 Three stages, each writing its results to disk as it produces them: **discover** the files a domain
 touches, **generate** the questions worth answering about them (model-generated, not templated),
 and **answer** each one as a full explore-style investigation. Every answer carries citations that

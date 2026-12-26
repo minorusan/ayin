@@ -2197,6 +2197,11 @@ async function runInteractive(): Promise<void> {
   // session (or another machine) surfaces without a restart.
   startUpdateWatch();
 
+  // A corpus pulled from another machine is kept at that machine's newest build. See indulge/sync.ts.
+  void import('./indulge/sync.js').then(({ startCorpusSync }) => {
+    startCorpusSync(process.cwd(), process.argv[1], (line) => addMessage('system', line));
+  });
+
   // Topic corpus builds a restart interrupted are respawned here — every interactive start is a resume
   // point, so a power cut mid-build costs nothing once anyone opens ayin again. See indulge/jobs.ts.
   void import('./indulge/jobs.js').then(({ resumeIndulgeJobs }) => {

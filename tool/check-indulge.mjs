@@ -693,6 +693,47 @@ ok(IX.parseArgs(['--import', './corpus-dir']).args.importFrom === './corpus-dir'
   '--import still takes a path when one is actually given');
 ok(IX.parseArgs(['--server=host:9100']).args.server === 'host:9100', '--server=value form works too');
 
+// ── a pulled corpus stays fresh by itself, and never eats local work ───────────────
+{
+  const fsx = await import('node:fs'); const px = await import('node:path'); const osx = await import('node:os');
+  const { createServer } = await import('node:http'); const { execFileSync } = await import('node:child_process');
+  const SY = await import('../dist/indulge/sync.js'); const { openStore } = await import('../dist/indulge/store.js');
+  const root = fsx.mkdtempSync(px.join(osx.tmpdir(), 'ayin-sync-')); const was = process.env.AYIN_RAG_DIR;
+  process.env.AYIN_RAG_DIR = px.join(root, 'rag');
+  const repo = px.join(root, 'repo'); fsx.mkdirSync(repo);
+  execFileSync('git', ['init', '-q', repo]); execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'git@example.com:acme/widgets.git']);
+  const dir = openStore(repo).dir; const key = px.basename(dir); const src = px.join(root, 'served');
+  const put = (n) => { fsx.mkdirSync(px.join(src, 'chunks'), { recursive: true });
+    fsx.writeFileSync(px.join(src, 'manifest.json'), JSON.stringify({ identity: { kind: 'remote', value: 'example.com/acme/widgets' }, runs: [] }));
+    for (let i = 0; i < n; i++) fsx.writeFileSync(px.join(src, 'chunks', `c${i}.json`), JSON.stringify({ id: `c${i}`, question: 'q', answer: 'a', citations: [], sourceHashes: {} })); };
+  put(2); let broken = false; let row = { key, updated: 't1', chunks: 2, bytes: 1, vectorBytes: 0 };
+  const server = createServer((q, r) => {
+    if (q.url === '/corpus') { r.end(JSON.stringify({ corpora: [{ ...row, identity: { kind: 'remote', value: 'example.com/acme/widgets' } }] })); return; }
+    const t = execFileSync('tar', ['-czf', '-', '-C', src, '.']); r.end(broken ? t.subarray(0, 40) : t); });
+  await new Promise((d) => server.listen(0, '127.0.0.1', d)); const at = `127.0.0.1:${server.address().port}`;
+  const count = () => fsx.readdirSync(px.join(dir, 'chunks')).length;
+  const run = (...a) => IX.runIndulge([...a, '--repoPath', repo]);
+  ok(await SY.newerBuild(repo) === null, 'a repo that never pulled is never synced');
+  ok(await run('--import', '--server', at) === 0 && count() === 2 && SY.readSynced(dir)?.server === at, 'a pull remembers where it came from');
+  ok(await SY.newerBuild(repo) === null, 'the same build is not pulled twice');
+  put(3); row = { ...row, vectorBytes: 9 };
+  ok((await SY.newerBuild(repo)) !== null, 'a re-embed alone counts as a newer build');
+  broken = true;
+  ok(await run('--sync') !== 0 && count() === 2 && SY.readSynced(dir) !== null, 'a torn download leaves the old corpus in place');
+  broken = false;
+  ok(await run('--sync') === 0 && count() === 3, 'and the next try installs it');
+  row = { ...row, updated: 't2' }; await run('--sync'); row = { ...row, updated: 't3' }; await run('--sync');
+  ok(fsx.readdirSync(process.env.AYIN_RAG_DIR).filter((n) => n.endsWith('-pulled')).length === 1, 'one earlier pulled copy is kept, not a pile');
+  fsx.writeFileSync(px.join(dir, 'chunks', 'mine.json'), '{}'); row = { ...row, updated: 't4' };
+  ok(await SY.newerBuild(repo) === null, 'notes added here stop the automatic replacement');
+  await run('--import', '--server', at);
+  ok(fsx.readdirSync(process.env.AYIN_RAG_DIR).some((n) => n.endsWith('-import') && fsx.existsSync(px.join(process.env.AYIN_RAG_DIR, n, 'chunks', 'mine.json'))), 'and asking for it keeps them aside');
+  row = { ...row, updated: 't5' }; server.close(); server.closeAllConnections?.();
+  ok(await SY.newerBuild(repo) === null, 'a server that is away is silence, not an error');
+  if (was === undefined) delete process.env.AYIN_RAG_DIR; else process.env.AYIN_RAG_DIR = was;
+  fsx.rmSync(root, { recursive: true, force: true });
+}
+
 // ── choosing the server's corpus: the KEY is host-sensitive, the PROJECT is not ───
 //
 // The key is slug-hash8(normalized remote) and the normalized remote keeps the HOST, so an SSH host
@@ -1052,6 +1093,55 @@ ok(EM.cosine([2, 0], [8, 0]) === 1, 'magnitude is divided out — only DIRECTION
   const stopped = await EM.embedCorpus({ store: vstore, shouldStop: () => true, embed: async () => [1] });
   ok(stopped.stopped === true, 'a kill lands between batches, leaving the rest unembedded');
   vstore.endRun('v');
+}
+
+// ── vectors carry the names of the files a note is about, and two forms never rank together ──
+{
+  const note = { question: 'Q', answer: 'A', files: ['src/PackOpener.cs'], entity: null };
+  ok(/PackOpener/.test(EM.noteText(note)) && !/\.cs/.test(EM.noteText(note)), 'the name of the file is part of what is embedded');
+  ok(EM.noteText(note, 'nomic-embed-text').startsWith('search_document: ') && !EM.noteText(note, 'other').includes('search_document'),
+    'the task prefix goes to the model that was trained with it, and to no other');
+  const row = (chunkId, form) => ({ chunkId, domains: ['d'], model: EM.embedModel(), dim: 1, vector: [1], ...(form ? { form } : {}) });
+  const dir = join(TMP, 'forms'); mkdirSync(dir, { recursive: true });
+  const mixed = (rows) => { writeFileSync(join(dir, 'vectors.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n')); return EM.liveVectors({ dir, chunks: () => rows }); };
+  ok(mixed([row('a'), row('b'), row('c', 2)]).map((v) => v.chunkId).join() === 'a,b', 'while a corpus is re-embedded, the older vectors serve');
+  ok(mixed([row('a'), row('b', 2), row('c', 2)]).map((v) => v.chunkId).join() === 'b,c', 'and the new ones take over once they are the majority');
+}
+
+// ── notes from related files together ──────────────────────────────────────────
+{
+  const N = await import(`file://${join(ROOT, 'dist', 'indulge', 'notes.js')}`);
+  const f = (path, text) => ({ path, text });
+  const pad = (n) => '\n'.repeat(n);
+  const groups = N.groupFiles([f('a/Pack.cs', `Opener o;${pad(500)}`), f('b/Weather.cs', `sun${pad(490)}`), f('c/Opener.cs', `Pack p;${pad(400)}`)], 1000);
+  ok(groups.some((g) => g.map((x) => x.path).sort().join() === 'a/Pack.cs,c/Opener.cs'), 'files that name each other share a group', JSON.stringify(groups.map((g) => g.map((x) => x.path))));
+  ok(N.groupFiles([f('Big.cs', 'x'.repeat(5000))], 1000).length === 1, 'a file larger than a group is a group, not lost');
+  const parts = N.partsOf([f('Big.cs', `${'x'.repeat(99)}\n`.repeat(100)), f('Small.cs', 'y')], 5000);
+  const spans = parts.flat().filter((p) => p.startsWith('Big.cs')).map((p) => /lines (\d+)-(\d+)/.exec(p).slice(1).map(Number));
+  ok(parts.length === 2 && spans[0][0] === 1 && spans[1][0] === spans[0][1] + 1 && spans[1][1] === 101 && parts.flat().includes('Small.cs'),
+    'the parts of a group cover every line once, and every file', JSON.stringify(parts));
+  ok(N.parseNotes('{"notes":[{"q":"how a?","a":"it \\"b\\"","cite":[{"path":"p","from":1,"to":2}]},{"q":"cut o').length === 1, 'a reply cut off mid-note yields the finished ones');
+
+  const repo = join(TMP, 'notes-repo'); mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'Pack.cs'), 'class Pack {\n  Opener o;\n}\n'); writeFileSync(join(repo, 'Opener.cs'), 'class Opener {\n  Pack p;\n}\n');
+  const store = S.openStore(repo); store.beginRun({ runId: 'n', domains: ['d'], headSha: '' });
+  for (const p of ['Pack.cs', 'Opener.cs']) store.addFile({ domain: 'd', path: p, why: 't', depth: 0 });
+  const prompts = [];
+  const reply = JSON.stringify({ notes: [
+    { q: 'how does a pack get opened?', a: 'Pack holds Opener.', cite: [{ path: 'Pack.cs', from: 1, to: 2 }, { path: 'Opener.cs', from: 2, to: 2 }] },
+    { q: 'how does a pack get closed?', a: 'Invented.', cite: [{ path: 'Nowhere.cs', from: 1, to: 2 }] }] });
+  const run = (ask) => N.writeNotes({ store, repoPath: repo, files: ['Pack.cs', 'Opener.cs'], ask });
+  const failed = await run(async () => { throw new Error('down'); });
+  ok(failed.failedCalls === 1 && failed.written === 0, 'a failed call is counted');
+  const first = await run(async (p) => { prompts.push(p); return reply; });
+  ok(first.written === 1 && first.unproven === 1, 'and asked again by the next run; a note without real lines is not stored', JSON.stringify(first));
+  ok(store.chunks()[0].files.join() === 'Pack.cs,Opener.cs', 'one note cites every file it rests on');
+  ok(prompts[0].indexOf('class Pack') < prompts[0].indexOf('Pack.cs, Opener.cs') || prompts[0].indexOf('class Pack') < prompts[0].lastIndexOf('Opener.cs'), 'the sources come first, so calls of one group share them');
+  const again = await run(async () => reply);
+  ok(again.calls === 0 && again.skipped === 1, 'a finished part is not paid for twice');
+  writeFileSync(join(repo, 'Pack.cs'), 'class Pack {\n  Opener other;\n}\n');
+  ok((await run(async () => reply)).calls === 1, 'changed source is asked about again');
+  store.endRun('n');
 }
 
 // ── prompt-level lookup: /embed, /embedthis, and the automatic first prompt ──────

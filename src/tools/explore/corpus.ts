@@ -27,7 +27,7 @@
 import { existsSync } from 'node:fs';
 import { openStore } from '../../indulge/store.js';
 import { citeLabel } from '../../indulge/store.js';
-import { embedQuery, hasUsableVectors, liveVectors, vectorSearch, QUERY_TIMEOUT_MS } from '../../indulge/embed.js';
+import { embedQueryFor, hasUsableVectors, liveVectors, vectorSearch, QUERY_TIMEOUT_MS } from '../../indulge/embed.js';
 import { toolLog } from '../runtime.js';
 
 /** The one category worth reading beside a set of file spans. */
@@ -73,8 +73,9 @@ export async function exploreCorpusBlock(repoPath: string, question: string): Pr
   const within = new Set(eligible.map((c) => c.chunkId));
   let hits;
   try {
-    const qv = await embedQuery(question);
-    hits = vectorSearch(liveVectors(store), qv, { limit: LIMIT, within }).filter((h) => h.score >= MIN_SCORE);
+    const vectors = liveVectors(store);
+    const qv = await embedQueryFor(vectors, question);
+    hits = vectorSearch(vectors, qv, { limit: LIMIT, within }).filter((h) => h.score >= MIN_SCORE);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const timedOut = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');

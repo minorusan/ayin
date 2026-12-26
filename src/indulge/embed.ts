@@ -22,7 +22,7 @@
  */
 
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { getConfigString } from '../prompts.js';
 import { llmBaseUrl } from '../connection.js';
 import { domainsOf } from './inject.js';
@@ -140,6 +140,31 @@ export interface VectorRecord {
   model: string;
   dim: number;
   vector: number[];
+  /** How the text was put together (`VECTOR_FORM`). Absent: question and answer only. */
+  form?: number;
+}
+
+/**
+ * The text a vector is made of, version 2: the names of the files the note is about, then question and
+ * answer. The name is what a developer searches for and often the one thing a note leaves out.
+ *
+ * `nomic-embed-text` was trained with a task prefix on every text and ranks worse without it; other models
+ * would read the prefix as words. Query and note must be made the same way, so the form is stored.
+ */
+const VECTOR_FORM = 2;
+const NAMED_FILES = 4;
+const takesPrefix = (model: string): boolean => /nomic/i.test(model);
+
+export function noteText(c: Chunk, model = embedModel()): string {
+  const paths = [...new Set([c.entity?.file ?? '', ...c.files].filter(Boolean))].slice(0, NAMED_FILES);
+  const names = paths.map((p) => basename(p, extname(p))).join(' ');
+  return `${takesPrefix(model) ? 'search_document: ' : ''}${names}\n${c.question}\n\n${c.answer}`;
+}
+
+/** Embed a query the way the vectors it is compared with were made. */
+export async function embedQueryFor(vectors: VectorRecord[], query: string, model = embedModel()): Promise<number[]> {
+  const named = vectors[0]?.form === VECTOR_FORM;
+  return embedQuery(named && takesPrefix(model) ? `search_query: ${query}` : query, model);
 }
 
 /**
@@ -256,7 +281,7 @@ export async function embedCorpus(opts: {
   const embed = opts.embed ?? ((t: string) => embedText(t, model));
 
   const existing = loadVectors(store);
-  const done = new Set(existing.filter((v) => v.model === model).map((v) => v.chunkId));
+  const done = new Set(existing.filter((v) => v.model === model && v.form === VECTOR_FORM).map((v) => v.chunkId));
   const foreign = existing.filter((v) => v.model !== model).length;
 
   const chunks = store.chunks();
@@ -278,9 +303,7 @@ export async function embedCorpus(opts: {
     onProgress?.(processed, todo.length, batch[0].entity?.file || batch[0].files[0] || batch[0].chunkId);
 
     try {
-      // Question AND answer: the question is what a query echoes, the answer is what makes two
-      // differently-worded questions about the same thing land near each other.
-      const texts = batch.map((c) => `${c.question}\n\n${c.answer}`);
+      const texts = batch.map((c) => noteText(c, model));
       const vectors = opts.embed
         ? [await opts.embed(texts[0])]
         : await embedBatch(texts, model);
@@ -290,7 +313,7 @@ export async function embedCorpus(opts: {
       for (let k = 0; k < batch.length; k++) {
         const rec: VectorRecord = {
           chunkId: batch[k].chunkId, domains: domainsOf(batch[k]), model,
-          dim: vectors[k].length, vector: vectors[k],
+          dim: vectors[k].length, vector: vectors[k], form: VECTOR_FORM,
         };
         appendFileSync(vectorsPath(store), JSON.stringify(rec) + '\n');
         report.embedded++;
@@ -391,10 +414,15 @@ export function hasUsableVectors(store: IndulgeStore): boolean {
  * vectors from the previous build sat beside 1,033 live ones, took all three top slots by cosine, and
  * were then dropped as unresolvable — leaving semantic search with nothing and the caller silently
  * reading a keyword result. The vector was fine; the thing it pointed at was gone.
+ *
+ * ONE FORM AT A TIME. Vectors of two forms do not rank against each other, so while a corpus is being
+ * re-embedded the older ones serve until the new ones are the majority.
  */
 export function liveVectors(store: IndulgeStore): VectorRecord[] {
   const live = new Set(store.chunks().map((c) => c.chunkId));
-  return loadVectors(store).filter((v) => live.has(v.chunkId));
+  const all = loadVectors(store).filter((v) => live.has(v.chunkId));
+  const current = all.filter((v) => v.form === VECTOR_FORM);
+  return current.length * 2 >= all.length ? current : all.filter((v) => v.form !== VECTOR_FORM);
 }
 
 /** Chunks in id order matching a set of hits, for rendering. */
