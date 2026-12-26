@@ -63,10 +63,10 @@ Three bounds keep a real repo from swallowing itself, each one found by running 
 Before those: depth 2 pulled **393 files** for a 40-type feature. After: the feature and its
 neighbourhood.
 
-## 3. Retrieval is coarse-to-fine, and cosine ranks last
+## 3. Retrieval: names narrow, cosine ranks
 
 ```
-names  →  domains  →  cosine
+names  →  cosine
 ```
 
 **Names first** (`lexicon.ts`). Most real questions carry a handle — a file, a class, a method. An
@@ -79,13 +79,10 @@ Only a **strong** name match may restrict the field. Measured: *"how does it fig
 speech bubble **points**"* fuzzy-matched the symbol `pathPoints` and gated away the chunk that
 actually answered it. An exact name is evidence; a fuzzy hit on an English word is a coincidence.
 
-**Then domains.** A domain's vector is the **centroid of its chunks**, not the embedding of its name —
-a domain is an arbitrary string the operator typed, and it may describe its contents poorly. Top-K,
-never a threshold, so a badly-phrased query still retrieves something.
-
-**Then cosine**, over what survived. Scoping first is not only cheaper, it is more accurate: a chunk
-from an unrelated domain cannot win if it was never a candidate, which no amount of better scoring
-achieves.
+**Then cosine**, over every note the names left. There used to be a stage between the two that kept only the
+two domains nearest the query. It dropped right answers before they were ranked: over 29 blind questions the
+top 8 notes held 36% of the needed facts with it and 54% without, seven questions better and none worse. The
+same questions set the tool's default of 8 results: 3 held 40%.
 
 The embedding model is not a chat model — `nomic-embed-text` is ~270 MB against gemma's 15+ GB, runs
 on CPU in milliseconds, and takes no GPU authority. **A vector is only comparable to vectors from the
@@ -101,9 +98,9 @@ last, after they had already taken a place among the results.
 
 ### `#<query>` — the same store with every stage taken off (`indulge/probe.ts`)
 
-The pipeline above cannot be debugged from its own output. Names gate, domains gate, cosine ranks, a
+The pipeline above cannot be debugged from its own output. Names gate, cosine ranks, a
 reranker re-ranks and a floor can discard the whole shortlist — so *"the corpus has nothing on this"*
-and *"four stages agreed to drop the one chunk that answers it"* arrive looking identical, and the
+and *"three stages agreed to drop the one chunk that answers it"* arrive looking identical, and the
 pipeline has no way to say which happened.
 
 So the operator gets the other view. `#<query>` in the chat embeds the line, cosines it against every
@@ -620,7 +617,7 @@ lives on the command line or in the operator's config — never in this repo, wh
 ## Retrieval rides along with `explore`
 
 The corpus is not only a tool the agent may call. An `explore` result — a deterministic localization —
-carries the `functionality` chunks nearest the same question below it, semantic pass only, above a 0.55
+carries the `functionality` chunks nearest the same question below it, semantic pass only, above a 0.70
 similarity floor, labelled as corpus prose rather than file bytes. The reasoning for each of those
 choices is in ARCHITECTURE.md under "What the corpus already knows, appended"; the short version is that
 the agent's next question after "where is it" is "what does it do", and that answer already exists.

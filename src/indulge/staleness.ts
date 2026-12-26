@@ -27,7 +27,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { blobSha, citationBase, type Chunk } from './store.js';
 
@@ -97,6 +97,16 @@ function isAncestor(repoPath: string, commit: string): boolean | null {
       { stdio: 'ignore', timeout: 10000 });
     return true;
   } catch { return false; }
+}
+
+/** Every file a note cites is still in this checkout. One stat per file, however many notes cite it. */
+export function onDisk(repoPath: string): (c: Chunk) => boolean {
+  const seen = new Map<string, boolean>();
+  return (c) => c.citations.every((x) => {
+    const path = join(citationBase(repoPath, x), x.path);
+    if (!seen.has(path)) seen.set(path, existsSync(path));
+    return seen.get(path)!;
+  });
 }
 
 /**

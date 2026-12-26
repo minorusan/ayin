@@ -1044,23 +1044,16 @@ ok(Math.abs(EM.cosine([1, 0, 0], [0, 1, 0])) < 1e-9, 'orthogonal vectors score 0
 ok(EM.cosine([2, 0], [8, 0]) === 1, 'magnitude is divided out — only DIRECTION matters');
 
 {
-  // a domain's vector is the MEAN of its chunks', not the embedding of its arbitrary name
+  // no domain filter: it dropped right answers before they were ranked
   const vs = [
     { chunkId: 'x', domains: ['a'], model: 'm', dim: 2, vector: [1, 0] },
     { chunkId: 'y', domains: ['a'], model: 'm', dim: 2, vector: [0, 1] },
     { chunkId: 'z', domains: ['b'], model: 'm', dim: 2, vector: [-1, 0] },
   ];
-  const cents = EM.domainCentroids(vs);
-  ok(Math.abs(cents.get('a')[0] - 0.5) < 1e-9 && Math.abs(cents.get('a')[1] - 0.5) < 1e-9,
-    'a domain centroid is the mean of its chunks');
-
-  // coarse-then-fine: a chunk in a losing domain is not a candidate, however it scores
-  const hits = EM.vectorSearch(vs, [1, 0], { topDomains: 1, limit: 5 });
-  ok(hits.every((h) => h.chunkId !== 'z'),
-    'a chunk in an unranked domain cannot win — scoping beats scoring');
-  ok(hits[0].chunkId === 'x', 'within the chosen domain, the closest chunk wins');
-  ok(EM.vectorSearch(vs, [1, 0], { topDomains: 1, limit: 5, within: new Set(['y']) })
-    .every((h) => h.chunkId === 'y'), 'a name-restricted candidate set is respected');
+  const hits = EM.vectorSearch(vs, [-1, 0.1], { limit: 5 });
+  ok(hits.length === 3 && hits[0].chunkId === 'z', 'the closest chunk wins whatever its domain is');
+  ok(EM.vectorSearch(vs, [1, 0], { limit: 5, within: new Set(['y']) }).every((h) => h.chunkId === 'y'),
+    'a name-restricted candidate set is respected');
 }
 
 {

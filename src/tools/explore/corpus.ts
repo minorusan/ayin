@@ -27,7 +27,8 @@
 import { existsSync } from 'node:fs';
 import { openStore } from '../../indulge/store.js';
 import { citeLabel } from '../../indulge/store.js';
-import { embedQueryFor, hasUsableVectors, liveVectors, vectorSearch, QUERY_TIMEOUT_MS } from '../../indulge/embed.js';
+import { onDisk } from '../../indulge/staleness.js';
+import { VECTOR_FORM, embedQueryFor, hasUsableVectors, liveVectors, vectorSearch, QUERY_TIMEOUT_MS } from '../../indulge/embed.js';
 import { toolLog } from '../runtime.js';
 
 /** The one category worth reading beside a set of file spans. */
@@ -42,8 +43,12 @@ const LIMIT = 2;
  * than a weak match it can judge for itself. Here nobody asked; the block is injected into every explore
  * result, so a weak match is not a hint, it is a distractor — measurably the thing that degrades the rest
  * of the prompt. Below this, silence is the better answer.
+ *
+ * The current vector form scores everything higher, so it needs its own number: useful notes sat at 0.74
+ * and up, notes answering unrelated questions had a median of 0.65.
  */
-const MIN_SCORE = 0.55;
+const MIN_SCORE = 0.70;
+const MIN_SCORE_OLD_FORM = 0.55;
 
 /** An answer is evidence, not an essay — a corpus chunk can be 6000 characters. */
 const MAX_ANSWER_CHARS = 700;
@@ -66,7 +71,8 @@ export async function exploreCorpusBlock(repoPath: string, question: string): Pr
   try { store = openStore(repoPath); } catch { return null; }
   if (!store.exists()) return null;
 
-  const eligible = store.chunks().filter((c) => c.category === EXPLORE_CATEGORY && c.qa?.verdict !== 'reject');
+  const eligible = store.chunks().filter((c) => c.category === EXPLORE_CATEGORY && c.qa?.verdict !== 'reject')
+    .filter(onDisk(repoPath));
   if (!eligible.length) return null;
   if (!hasUsableVectors(store)) return null;
 
@@ -75,7 +81,8 @@ export async function exploreCorpusBlock(repoPath: string, question: string): Pr
   try {
     const vectors = liveVectors(store);
     const qv = await embedQueryFor(vectors, question);
-    hits = vectorSearch(vectors, qv, { limit: LIMIT, within }).filter((h) => h.score >= MIN_SCORE);
+    const floor = vectors[0]?.form === VECTOR_FORM ? MIN_SCORE : MIN_SCORE_OLD_FORM;
+    hits = vectorSearch(vectors, qv, { limit: LIMIT, within }).filter((h) => h.score >= floor);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const timedOut = e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError');

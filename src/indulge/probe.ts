@@ -1,7 +1,7 @@
 /**
  * indulge/probe.ts — what the vector store actually holds, with nothing in front of it.
  *
- * `corpus_search` is a PIPELINE: names gate, domain centroids gate again, cosine ranks, a reranker
+ * `corpus_search` is a PIPELINE: names gate, cosine ranks, a reranker
  * re-ranks and a floor can throw the whole shortlist away. Every one of those stages is there for a
  * measured reason, and every one of them can also be the reason a chunk you know is in the corpus
  * never appears. When that happens the pipeline cannot tell you which stage ate it — it reports its

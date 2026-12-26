@@ -1527,7 +1527,7 @@ has to think of it, which mostly it did not. So an explore result carries a corp
   this moment: `git` is history, `dependencies` and `connections` restate the reference graph the walk just
   followed, `gotchas` warns about a change that has not been made. A `ticket` chunk (`indulge --jira`) is
   out too — a requirement is not a description of the code.
-- **A similarity FLOOR (0.55), which `corpus_search` deliberately lacks.** The difference is who asked:
+- **A similarity FLOOR (0.70; 0.55 for old-form vectors), which `corpus_search` deliberately lacks.** The difference is who asked:
   there the agent typed a query and top-K beats a threshold, because a weak match it can judge beats
   "nothing matched". Here nothing asked, so a weak match is not a hint — it is a distractor injected into
   every explore result, which is the measured way to degrade the rest of the prompt.
@@ -5649,7 +5649,7 @@ tightening the prose of `planGrounding.txt` saved ~800 characters; retrieving in
 ## Retrieval — see [`INDULGE.md`](INDULGE.md)
 
 > **[`docs/INDULGE.md`](INDULGE.md) is the source of truth for the corpus** — its guarantees, the
-> coarse-to-fine retrieval order, staleness, portability, and the two project-type hooks. This
+> retrieval order, staleness, portability, and the two project-type hooks. This
 > section is a summary; that document is the argument for why ayin is not a harness around a model.
 
 **Nothing is retrieved yet.** ayin still finds code the agentic way — `grep`, `find_files`,
@@ -6050,16 +6050,13 @@ is counted and ignored rather than reused. And **vectors are derived data; chunk
 `chunks/` is portable and model-agnostic, `vectors.jsonl` is neither, so a corpus copied to another
 machine is re-embedded there (minutes on a CPU) rather than shipping numbers that machine cannot read.
 
-Search is coarse-to-fine, and cosine is the LAST stage:
+Search narrows by name, then ranks by cosine:
 
 1. **names** (`lexicon.ts`) — only a *strong* match (≥0.9) restricts the candidate set. Measured: "how
    does it figure out where the speech bubble **points**" fuzzy-matched the symbol `pathPoints` and
    gated away the chunk that actually answered it. An exact name is evidence; a fuzzy hit on an
    English word is a coincidence, so weak hits boost instead of filtering.
-2. **domains** — a domain's vector is the **centroid** of its chunks, not the embedding of its name; a
-   domain is an arbitrary operator string and `liveops` may describe its contents poorly or not at
-   all. Top-K domains, never a threshold, so a badly-phrased query still retrieves something.
-3. **cosine** over what survived.
+2. **cosine** over what survived. No domain filter: it cost a third of the findable facts (`docs/INDULGE.md`).
 
 Verified on a real corpus: *"why might the box come out the wrong size"* returns the `tailApex`
 bounding-box chunk while sharing almost no words with it. If nothing is embedded or the endpoint is

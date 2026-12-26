@@ -24,16 +24,15 @@
  * rather than permanent, and it never churns the KV-cached prefix.
  */
 
-import { existsSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { log } from '../log.js';
 import { currentTrace, trace } from '../trace.js';
 import { isCorpusInjection } from '../modes.js';
 import { chunksByIds, embedQueryFor, embedStats, hasUsableVectors, loadVectors, vectorSearch, liveVectors, QUERY_TIMEOUT_MS } from './embed.js';
 import { buildLexicon, canGate, lookupNames, type NameHit } from './lexicon.js';
 import { rerank, rerankCandidates, rerankEnabled, rerankFloor } from './rerank.js';
-import { assessChunk } from './staleness.js';
-import { citationBase, citeLabel, openStore, type Chunk } from './store.js';
+import { assessChunk, onDisk } from './staleness.js';
+import { citeLabel, openStore, type Chunk } from './store.js';
 
 /** Two is a nudge; five is a briefing nobody asked for. */
 const MAX_CHUNKS = 2;
@@ -232,16 +231,6 @@ export async function corpusSearch(repoPath: string, query: string, limit = 3): 
   return tracedAsync('rag.search', { query: query.slice(0, 200), limit }, () => corpusSearchInner(repoPath, query, limit), searchMeasure);
 }
 
-/** Every file a note cites is still in this checkout. One stat per file, however many notes cite it. */
-function onDisk(repoPath: string): (c: Chunk) => boolean {
-  const seen = new Map<string, boolean>();
-  return (c) => c.citations.every((x) => {
-    const path = join(citationBase(repoPath, x), x.path);
-    if (!seen.has(path)) seen.set(path, existsSync(path));
-    return seen.get(path)!;
-  });
-}
-
 async function corpusSearchInner(repoPath: string, query: string, limit = 3): Promise<string> {
   const store = openStore(repoPath);
   if (!store.exists()) {
@@ -282,7 +271,7 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
   const pool = strongIds.size ? all.filter((c) => strongIds.has(c.chunkId)) : all;
 
   // ── vector pass, when the corpus has vectors from the model configured right now ──
-  // Names narrowed the field; domains narrow it again; cosine only ranks what survived. If the
+  // Names narrowed the field; cosine ranks what survived. If the
   // endpoint is down or nothing is embedded, fall through to lexical rather than failing the tool.
   let vectorNote: string | undefined;
   /**
@@ -299,20 +288,9 @@ async function corpusSearchInner(repoPath: string, query: string, limit = 3): Pr
       // into the shortlist; measured, the right chunk for an assembly question sat at cosine #25, so
       // asking cosine for `limit` and stopping there is what buried it.
       const wide = rerankEnabled() ? Math.max(limit, rerankCandidates()) : limit;
-      // AND NO DOMAIN GATE WHEN A RERANKER IS RANKING. Domain top-K is a RECALL filter, and putting
-      // one in front of a precision filter is backwards. Measured: "what happens when a bundle
-      // download fails" has its answer at cosine #1 (0.773), which reranks to 0.49 — and the gate
-      // dropped it, because it picked `game mode bundles` and `reward handlers` as the top two
-      // domains while that chunk sits in `changed on this branch`. The stage below then correctly
-      // reported that nothing good was there, about a shortlist the best chunk never entered.
-      //
-      // Coarse-to-fine still holds; what changed is which stage decides. Cosine used to be final, so
-      // scoping before it was both cheaper and more accurate. Now cosine only has to get the answer
-      // into the window, and every filter above it can only lose.
       const hits = vectorSearch(vectors, qv, {
         limit: wide,
         within: strongIds.size ? strongIds : undefined,
-        ...(rerankEnabled() ? { topDomains: Number.MAX_SAFE_INTEGER } : {}),
       });
       if (hits.length) {
         const ordered = chunksByIds(all, hits.map((h) => h.chunkId));
