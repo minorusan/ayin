@@ -399,11 +399,18 @@ async function runTurn(rawInput: string): Promise<void> {
       continue;
     }
     hasToolCalls = parsed.toolCalls.length > 0;
+    turn.replyStands = false;
     if (turn.continuingReply) {
       turn.continuingReply = false;
       log('INFO', 'verify_continued', { round: String(round), hadToolCalls: String(hasToolCalls) });
       const last = conversationWindow[conversationWindow.length - 1];
-      if (last?.continues && !hasToolCalls) conversationWindow.pop();
+      if (last?.continues && !hasToolCalls) {
+        conversationWindow.pop();
+        // The continuation is only the remainder: empty means the reply was already whole.
+        parsed.text = [last.content, (parsed.text ?? '').trim()].filter(Boolean).join('\n');
+        response = parsed.text;
+        turn.replyStands = true;
+      }
     }
     if (turn.verifyAsked) {
       turn.verifyAsked = false;

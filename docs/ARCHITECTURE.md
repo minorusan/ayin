@@ -57,7 +57,10 @@ agent loop thinks on exactly three kinds of round (`turn.thinkNext`, consumed by
 `full-view` — the round that reads a `full_view` / call-of-truth sheet; `edit-failed` — the round that
 reads a FAILED `str_replace` / `write_file` / `prefab_edit` (measured: thinking after a landed edit cost
 114 s and 13k characters to decide to re-read files already grepped, so a success does not think). Greps, reads, tool follow-ups and every
-sub-call (explore, QA, triage, summaries) do not think. The forced-tool-call route
+sub-call (explore, QA, triage, summaries) do not think. A dialect can ask for more: `thinksOnToolRounds`
+(qwen4) thinks on every round that declares tools, because with thinking off a third of its replies were
+prose with no call. A tool round whose reply was all thinking (the endpoint's reply cap is shared with
+it) is followed by one round that does not think, whatever the reason. The forced-tool-call route
 (`/v1/chat/completions`) cannot think, so a thinking round skips it.
 
 The reply's `thinking` (or the older `reasoning`) is kept apart from `content` and never fed back as
@@ -635,7 +638,7 @@ would be a second agent loop in all but name.
 **Off by default on purpose.** Prompt-declared tools work today for every model whose parser has the
 guard, and switching an install wholesale is a behaviour change rather than a bug fix. Turn it on with
 `/set resource-native-tools true` or `AYIN_RESOURCE_NATIVE_TOOLS=1` — required for `qwen3.8`, optional
-for the rest. Both halves are backwards compatible: a client that sends no `tools` gets `{content}`
+for the rest. The qwen dialect turns it on by itself for `qwen3.5`, `qwen3.8` and `qwen4`. Both halves are backwards compatible: a client that sends no `tools` gets `{content}`
 byte for byte as before, and a gateway that ignores the field changes nothing.
 
 #### The context window is REPORTED, never invented
@@ -1091,8 +1094,9 @@ nothing twice in a row. A verify reply with neither ids nor a call — "Let me c
 class.", and silence — is **continued** rather than re-asked: it goes back as the model's own unfinished
 assistant turn (`Message.continues`) with the `<session-context>` block placed before it, and the
 endpoint resumes mid-sentence, in the measured probe straight into the tool call. Nothing is added to
-the window. A continuation that brings a call is merged into that assistant message; one that brings
-only prose is popped, and the verify turn repeats within its budget. At most 4 verify turns per turn;
+the window. A continuation that brings a call is merged into that assistant message. Without a
+call it is joined to the reply (empty means the reply was already whole), and that text is judged as
+the round's reply with no second verify turn for it. At most 4 verify turns per turn;
 past that the tool-less reply is answered with the no-call note (see "A reply with no call is answered,
 never discarded").
 
@@ -1310,8 +1314,9 @@ It adds no path into the agent. A model change is the typed `/model`, a message 
 - **Surviving the power cut.** Every session is a record in `~/.ayin-cli/serve/sessions.json`, written
   with temp + fsync + rename. A file that cannot be read anyway is moved aside to `.corrupt-<ms>`, and the
   daemon starts empty and says why on `/health` and `GET /sessions`. Exiting instead would crash-loop under
-  the boot unit and serve nothing. One daemon per state file: `serve/daemon.pid` refuses a second, which
-  would start every dead session twice. The port is bound BEFORE the first supervise pass, so `/health`
+  the boot unit and serve nothing. One daemon per state file: a second is refused while the port recorded in
+  `serve/daemon.pid` answers `/health` (never by pid alone — a reboot reuses them), since it would start every
+  dead session twice. Session pids recorded before the last boot are forgotten for the same reason. The port is bound BEFORE the first supervise pass, so `/health`
   answers while sessions come back. Children are detached (`KillMode=process` in the systemd unit), so a daemon restart
   does not end them. After boot and every 15 s, one pass at a time and one session at a time, a live child
   is adopted. A child left `starting` by a daemon that died mid-start is finished (model, resume). A child

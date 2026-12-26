@@ -98,4 +98,10 @@ export interface ModelDialect {
    * instructions.
    */
   readonly requiresNativeTools?: boolean;
+  /**
+   * The served model makes its tool calls reliably only when it thinks first. Measured by replaying
+   * seven stalled rounds six times each way: with thinking off a third of the replies were prose
+   * with no call (14 of 42), with it on one was (1 of 42).
+   */
+  thinksOnToolRounds?(modelId: string): boolean;
 }

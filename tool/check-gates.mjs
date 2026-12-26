@@ -1800,6 +1800,8 @@ ok(/getPrompt\('verifyTurn'/.test(code) && /conversationWindow\.length = 0;\s*\n
   'a tool-less reply mid-work opens the verify turn, and the chosen results come back on a clean sheet');
 ok(/verify_continue'/.test(code) && /continues = true;/.test(code) && /last\.continues\) messages\.splice/.test(code),
   'a verify reply with neither ids nor a call is continued as the model\'s own unfinished turn, the session context placed before it');
+ok(/parsed\.text = \[last\.content,/.test(code) && /!turn\.replyStands && turn\.verifyTurns/.test(code),
+  'a continuation with no call keeps the reply it continued, and does not verify it again');
 ok(existsSync(join(DIST, '..', 'src', 'tools', 'defs', 'full_view.ts')), 'full_view is a tool the model calls');
 const systemTxt = readFileSync(join(DIST, '..', 'prompts', 'ayin', 'system.txt'), 'utf-8');
 ok(/\{\{CONTEXT_TOKENS\}\}/.test(systemTxt) && /full_view/.test(systemTxt), 'the system prompt states the window and names full_view');

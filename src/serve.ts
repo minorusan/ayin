@@ -26,7 +26,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync, chmodSync } from 'node:fs';
-import { homedir, hostname, platform } from 'node:os';
+import { homedir, hostname, platform, uptime } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { log } from './log.js';
 import type { DaemonRecord } from './prompt-server.js';
@@ -137,15 +137,42 @@ function saveState(): void {
   renameSync(tmp, STATE_FILE);
 }
 
-/** One daemon per state file: a second one would start every dead session a second time. */
-function takeLock(): void {
+/**
+ * A pid on record from before the last boot names nothing of ours, and may name anyone's: left in place,
+ * the supervisor reads it as a hung session and kills whatever holds the number now.
+ */
+function forgetPreBootPids(): void {
+  const bootedAt = Date.now() - uptime() * 1000;
+  for (const s of sessions) if (Date.parse(s.startedAt) < bootedAt) s.pid = 0;
+}
+
+/**
+ * One daemon per state file: a second one would start every dead session a second time.
+ *
+ * The holder is proven by its port answering `/health`, never by its pid. A pid outlives nothing: after a
+ * reboot the recorded one was a thread of an unrelated service, `kill(pid, 0)` accepted it, and the daemon
+ * refused to start 69,000 times in a row.
+ */
+async function takeLock(port: number): Promise<void> {
   mkdirSync(SERVE_DIR, { recursive: true });
   const lock = join(SERVE_DIR, 'daemon.pid');
   if (existsSync(lock)) {
-    const other = Number(readFileSync(lock, 'utf-8').trim());
-    if (other && other !== process.pid && alive(other)) throw new Error(`another ayin serve is running (pid ${other})`);
+    const [pid, held] = readFileSync(lock, 'utf-8').trim().split(/\s+/).map(Number);
+    // A lock written before the port was recorded names none: the configured one is where it would be.
+    const at = held || port;
+    if (await daemonAnswers(at)) throw new Error(`another ayin serve is running (pid ${pid}, port ${at})`);
   }
-  writeFileSync(lock, `${process.pid}\n`, 'utf-8');
+  writeFileSync(lock, `${process.pid} ${port}\n`, 'utf-8');
+}
+
+async function daemonAnswers(port: number): Promise<boolean> {
+  try {
+    const r = await childCall(port, 'GET', '/health', undefined, 3000);
+    const body = r.body as { ok?: unknown; sessions?: unknown } | null;
+    return r.status === 200 && body?.ok === true && typeof body.sessions === 'number';
+  } catch {
+    return false; // nothing listening, or nothing that speaks HTTP — `listen` still refuses a taken port
+  }
 }
 
 function alive(pid: number): boolean {
@@ -597,8 +624,9 @@ export async function runServe(args: string[], version: string): Promise<number>
   }
   entry = process.argv[1];
   const cfg = loadConfig();
-  takeLock();
+  await takeLock(cfg.port);
   loadState();
+  forgetPreBootPids();
 
   const server = createServer((req, res) => {
     route(cfg, version, req, res).catch((e: unknown) => {

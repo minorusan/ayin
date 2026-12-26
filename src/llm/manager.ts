@@ -549,6 +549,8 @@ export interface LlmChatOptions {
   think?: ThinkReason;
 }
 
+let thinkingAteLastReply = false;
+
 /** The only reasons a call thinks. A new one is added here, on purpose, not passed as a free string. */
 export type ThinkReason = 'user-prompt' | 'full-view' | 'edit-failed';
 
@@ -557,8 +559,12 @@ export type ThinkReason = 'user-prompt' | 'full-view' | 'edit-failed';
  * operator overrides that force it on every call (`--thinking`, and `AYIN_OLLAMA_THINK=1` for the native
  * Ollama provider). Everything else is off.
  */
-export function thinkFor(reason: ThinkReason | undefined, providerName: string): { on: boolean; why: string } {
+export function thinkFor(reason: ThinkReason | undefined, providerName: string, toolRoundThinks = false): { on: boolean; why: string } {
+  // The reply cap is shared with thinking: a round that spent all of it came back empty, and thinking
+  // again on the same history spends it again. One round without, then as before.
+  if (toolRoundThinks && thinkingAteLastReply) { thinkingAteLastReply = false; return { on: false, why: 'off: the last reply was all thinking' }; }
   if (reason) return { on: true, why: reason };
+  if (toolRoundThinks) return { on: true, why: 'dialect: tool round' };
   if (THINKING_MODE) return { on: true, why: 'forced: --thinking' };
   if (providerName === 'ollama' && process.env.AYIN_OLLAMA_THINK === '1') return { on: true, why: 'forced: AYIN_OLLAMA_THINK=1' };
   return { on: false, why: 'off' };
@@ -827,7 +833,7 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
     span?.resource('retrieveMs', opts.embeddings.retrieveMs);
     if (opts.embeddings.embedModel) span?.set('ayin.embed_model', opts.embeddings.embedModel);
   }
-  const think = thinkFor(opts.think, provider.name);
+  const think = thinkFor(opts.think, provider.name, declared && DIALECTS.some((d) => d.thinksOnToolRounds?.(effModelId) === true));
   span?.set('ayin.think', think.on);
   span?.set('ayin.think_reason', think.why);
   if (think.on) log('INFO', 'llm_think', { why: think.why, purpose });
@@ -846,6 +852,10 @@ async function llmChatInner(messages: LlmMessage[], opts: LlmChatOptions = {}, p
         thinking: think.on,
         ...(tools ? { tools, ...(opts.requireToolCall ? { toolChoice: 'required' as const } : {}) } : {}),
       });
+      if (declared && think.on && r.reasoning && !r.content.trim()) {
+        thinkingAteLastReply = true;
+        log('WARN', 'llm_thinking_ate_reply', { purpose, thinkingChars: String(r.reasoning.length), out: String(r.usage?.out ?? '') });
+      }
       if (r.reasoning) {
         span?.set('ayin.thinking', r.reasoning);
         span?.resource('thinkingChars', r.reasoning.length);

@@ -188,7 +188,7 @@ export async function handleTextReply(turn: TurnState, c: RoundCtx): Promise<Flo
     return 'continue';
   }
 
-  if (!turn.verifyAsked && turn.verifyTurns < VERIFY_TURNS_MAX && callLedger.some((c) => c.file)
+  if (!turn.verifyAsked && !turn.replyStands && turn.verifyTurns < VERIFY_TURNS_MAX && callLedger.some((c) => c.file)
       && touchedAnythingThisTurn() && !stopAwaitingOperator() && !replyIsTheAnswer(parsed.text ?? response)) {
     turn.verifyAsked = true;
     turn.verifyTurns++;

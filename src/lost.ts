@@ -475,7 +475,8 @@ export function lostReport(goal: string, changed: string[] | null, diff: string,
      */
     ? `## Your job\nThe diff above is already on disk. Confirm it, once, then call finish.\n`
       + `- Run the test that covers it a SINGLE time. If it fails, check whether it also fails without `
-      + `your change (stash it, run, restore). A test that was already failing is not evidence about `
+      + `your change (in a temp copy holding the committed files, \`git show HEAD:<path>\`; NEVER stash, checkout, `
+      + `restore or reset this tree). A test that was already failing is not evidence about `
       + `your diff — say so and finish.\n`
       + `- If you cannot find a test that covers it, say that and finish. Do not substitute a different `
       + `test and treat its verdict as yours.\n`

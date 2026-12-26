@@ -90,6 +90,8 @@ export function newTurnState() {
     verifyTurns: 0,
     sheetIds: [] as string[],
     continuingReply: false,
+    /** This round's reply was continued and made no call: it is judged as it is, not verified again. */
+    replyStands: false,
     deferralNudges: 0,
     unwrittenClaimNudges: 0,
     /** "I'll rewrite that now." — announced, never acted. One nudge; see src/announced.ts. */

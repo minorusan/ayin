@@ -47,7 +47,8 @@ export class QwenDialect extends XmlToolCallDialect {
    * is deleted upstream and nothing downstream can recover it. Older qwen parsers do not collide with
    * this syntax and keep working in prompt mode, so this must not cover the whole family.
    */
-  get requiresNativeTools(): boolean { return /qwen3\.[58]/i.test(this.servedModel); }
+  get requiresNativeTools(): boolean { return /qwen(3\.[58]|4)/i.test(this.servedModel); }
+  thinksOnToolRounds(modelId: string): boolean { return /qwen4/i.test(modelId); }
   private servedModel = '';
   matches(modelId: string): boolean { this.servedModel = modelId; return /qwen/i.test(modelId); }
   toolCallInstructions(): string { return TOOL_CALL_FORMAT; }
