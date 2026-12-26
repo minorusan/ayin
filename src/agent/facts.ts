@@ -73,7 +73,8 @@ export function resetCounters(): void {
   guardBeginTurn(); // repeat/deny/poll budget is per turn — see tool-guard.ts
   gatheredFacts.length = 0;
   evidenceFacts.length = 0;
-  st.evictionDigest = '';
+  // NOT `st.evictionDigest`: it stands right after the system prompt, and dropping it moved every token after
+  // it, so the first round of the next turn re-read the whole conversation. The next eviction replaces it.
   st.totalToolCalls = 0;
   directions.length = 0;
 }

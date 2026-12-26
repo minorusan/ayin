@@ -6,7 +6,7 @@
 import { userMessageStamp } from './clock.js';
 import { currentTrace } from '../trace.js';
 import { cancelActiveThinking } from '../connection.js';
-import { llmChat } from '../llm/manager.js';
+import { llmChat, rereadIsCostly } from '../llm/manager.js';
 import { cancelActiveToolExecution } from '../tools.js';
 import { pushMessage } from '../summary.js';
 import { addMessage, setAgentStatus, escapeBlessedTags, updateToolProgress } from '../ui.js';
@@ -104,8 +104,10 @@ export function enqueueAgentMessage(message: string, opts: { operator?: boolean 
   log('INFO', 'agent_message_queued', { length: String(message.length) });
 
   // If the model is currently thinking, abort that request so the next round
-  // can incorporate the new user guidance immediately.
-  if (cancelActiveThinking()) {
+  // can incorporate the new user guidance immediately. Not on a long conversation: aborted while the
+  // server is still reading it, the read starts over (2.8 minutes lost, then 6.2 more), and the round
+  // in flight ends sooner than that. The message is drained before the next round either way.
+  if (!rereadIsCostly() && cancelActiveThinking()) {
     st.nudgeForQueuedMessage = true;
   }
 }

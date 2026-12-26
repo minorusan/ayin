@@ -6,7 +6,7 @@
 import { activeContextTokens, charsPerToken } from '../llm/manager.js';
 import { log } from '../log.js';
 import { getConfig } from '../prompts.js';
-import { conversationWindow, type Message } from './state.js';
+import { st, conversationWindow, type Message } from './state.js';
 
 /**
  * An explicit message cap, or 0 for AUTO — fill whatever context the live model actually has.
@@ -20,6 +20,8 @@ export function getWindowSize(): number { return getConfig('windowSize', 0); }
 
 /** Memory backstop only — not a context bound. A session that ran for days must not grow forever. */
 export const WINDOW_HARD_MAX = 600;
+/** What the backstop keeps. One bite, like `trimToContext`: see `pushToWindow`. */
+const WINDOW_KEEP = 0.7;
 
 /**
  * Characters per token — MEASURED from the live model, not assumed.
@@ -158,7 +160,11 @@ export function pushToWindow(role: string, content: string): void {
   // on a 65k model, two thirds of the window sat unused while the original question was already gone.
   // What survives is decided at build time, against the model actually loaded. This bound is memory.
   const cap = getWindowSize() > 0 ? getWindowSize() : WINDOW_HARD_MAX;
-  while (conversationWindow.length > cap) {
+  if (conversationWindow.length <= cap) return;
+  // IN ONE BITE. Dropping the oldest message on every push changed the start of the prompt every round, so
+  // a session that reached the cap re-read its whole prompt each round from then on: 5.2 minutes a round at
+  // 195k tokens, six rounds in a row, with a quarter of the window still free.
+  while (conversationWindow.length > Math.max(1, Math.floor(cap * WINDOW_KEEP))) {
     const i = conversationWindow.findIndex((m) => !m.pinned);
     conversationWindow.splice(i === -1 ? 0 : i, 1);
   }
@@ -187,6 +193,7 @@ export function recordSlashTurn(userInput: string, answer: string): void {
  */
 export function restoreConversation(turns: Array<{ role: string; content: string }>): number {
   conversationWindow.length = 0;
+  st.evictionDigest = '';
   const max = getWindowSize() > 0 ? getWindowSize() : WINDOW_HARD_MAX;
   for (const t of turns.slice(-max)) {
     if (t.role !== 'user' && t.role !== 'assistant') continue; // tool traffic is not replayed
@@ -231,7 +238,14 @@ export const COMPRESS_TO_CHARS = 2_000;
  * first thing the budget reaches for.
  */
 export const COMPRESS_ABOVE = 0.75;
-export const COMPRESS_UNTIL = 0.6;
+/**
+ * ONE DEEP CUT, NOT FOUR SHALLOW ONES. Every pass rewrites old messages, so the server re-reads the whole
+ * prompt once. At 0.6 a 262k window had 40k tokens of room left after a pass: one ticket compressed four
+ * times and waited 4.4 minutes after each. At 0.35 the same work fits after one, and re-reads half as much.
+ */
+export const COMPRESS_UNTIL = 0.35;
+/** What a result keeps when `COMPRESS_TO_CHARS` was not enough: the head that says what it was. */
+export const COMPRESS_HARD_TO_CHARS = 400;
 
 /** Below this a pointer saves less than it costs to read. */
 export const DEDUPE_MIN_CHARS = 500;
@@ -290,28 +304,33 @@ export function compressOldest(window: Message[], fixedTokens: number, canonical
 
   const target = budget * COMPRESS_UNTIL;
   const last = window.length - VERBATIM_TAIL;
-  let count = 0;
+  // "Re-run narrowed if you need the rest" ASKED FOR THE SPIRAL. A model reading that re-runs the
+  // call; the call returns the same bytes; the window fills further; this fires again. Say instead
+  // what is true and what would actually help: repeating this call cannot produce anything new.
+  const note = '\n\u2026 [truncated \u2014 the window was full. Repeating this exact call returns '
+    + 'these same bytes. The whole result is in the call list with its id; the full_view tool, ids=<id>, shows it whole.]\n</tool_response>';
+  const cutResults = new Set<number>();
   let dropped = 0;
-  for (let i = 0; i < last && total > target; i++) {
-    const msg = window[i];
-    if (msg.role !== 'user' || !msg.content.startsWith('<tool_response>') || msg.pinned) continue;
-    if (msg.content.length <= COMPRESS_TO_CHARS) continue;
-    // The sole surviving copy of a result that later messages point AT. Truncating it would leave
-    // those pointers aimed at a stub, which is the one way this pass could destroy more than it saves.
-    if (canonical.has(i)) continue;
-    const cut = msg.content.lastIndexOf('\n', COMPRESS_TO_CHARS);
-    const kept = cut > 100 ? msg.content.slice(0, cut) : msg.content.slice(0, COMPRESS_TO_CHARS);
-    const was = msg.content.length;
-    const before = approxTokens(msg.content);
-    // "Re-run narrowed if you need the rest" ASKED FOR THE SPIRAL. A model reading that re-runs the
-    // call; the call returns the same bytes; the window fills further; this fires again. Say instead
-    // what is true and what would actually help: repeating this call cannot produce anything new.
-    msg.content = `${kept}\n\u2026 [truncated \u2014 the window was full. Repeating this exact call returns `
-      + `these same bytes. The whole result is in the call list with its id; the full_view tool, ids=<id>, shows it whole.]\n</tool_response>`;
-    total -= before - approxTokens(msg.content);
-    dropped += was - msg.content.length;
-    count++;
+  // The second size runs only when the first was not enough: in a long session the stubs of the first
+  // are themselves most of the window (280 results x 2,000 characters = 140k tokens).
+  for (const keep of [COMPRESS_TO_CHARS, COMPRESS_HARD_TO_CHARS]) {
+    for (let i = 0; i < last && total > target; i++) {
+      const msg = window[i];
+      if (msg.role !== 'user' || !msg.content.startsWith('<tool_response>') || msg.pinned) continue;
+      if (msg.content.length <= keep + note.length) continue;
+      // The sole surviving copy of a result that later messages point AT. Truncating it would leave
+      // those pointers aimed at a stub, which is the one way this pass could destroy more than it saves.
+      if (canonical.has(i)) continue;
+      const cut = msg.content.lastIndexOf('\n', keep);
+      const was = msg.content.length;
+      const before = approxTokens(msg.content);
+      msg.content = msg.content.slice(0, cut > 100 ? cut : keep) + note;
+      total -= before - approxTokens(msg.content);
+      dropped += was - msg.content.length;
+      cutResults.add(i);
+    }
   }
+  const count = cutResults.size;
   if (count) {
     log('INFO', 'history_compressed', {
       results: String(count), droppedChars: String(dropped),

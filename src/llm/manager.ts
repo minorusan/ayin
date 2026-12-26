@@ -703,6 +703,18 @@ export function lastMainUsage(): TurnUsage | null {
   return _lastMainUsage;
 }
 
+/** Above this many prompt tokens, a request cut off while the server is still reading costs minutes. */
+const COSTLY_REREAD_TOKENS = 32_000;
+
+/**
+ * Is the conversation long enough that aborting a request may cost more than waiting for it? The server
+ * keeps nothing of a prompt it had not finished reading: at 180k tokens, 2.8 minutes were thrown away and
+ * the next request read everything from the start.
+ */
+export function rereadIsCostly(): boolean {
+  return (_lastMainUsage?.in ?? 0) > COSTLY_REREAD_TOKENS;
+}
+
 /** A new turn: the next call's prompt is not this turn's previous prompt plus a tool result. */
 export function resetUsageBaseline(): void {
   _lastMainUsage = null;

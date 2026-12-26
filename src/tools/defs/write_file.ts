@@ -1,3 +1,4 @@
+import { csharpNoteBlock } from '../../syntax/csharp-notes.js';
 import type { Tool } from '../base.js';
 import { buildUnifiedDiff } from '../lib.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -91,7 +92,8 @@ export const tool: Tool = {
       if (!back.ok) return `Error: write_file wrote ${params.path} but the ${back.note}`;
       const diff = buildUnifiedDiff(params.path, before, content);
       noteEdit(params.path, diff);
-      if (!existed) return `Created ${params.path} (${content.split('\n').length} lines, ${back.note}).\n${diff}`;
+      const notes = csharpNoteBlock(params.path, before, content);
+      if (!existed) return `Created ${params.path} (${content.split('\n').length} lines, ${back.note}).\n${diff}${notes}`;
       // An overwrite is visible in the diff — but a full-rewrite diff of a large file is precisely the
       // result that overflows the window, so the fact that content was REPLACED (and how much of it
       // disappeared) is stated up front where no clip can reach it. Regenerating a file from memory and
@@ -105,6 +107,6 @@ export const tool: Tool = {
         ? `OVERWROTE ${params.path}: ${oldLines} lines → ${newLines}. That is ${oldLines - newLines} lines GONE — ` +
           `if you regenerated this file from memory rather than editing it, restore the missing part or use str_replace instead.`
         : `Overwrote ${params.path} (${oldLines} lines → ${newLines}).`;
-      return `${banner} ${back.note}\n${diff}`;
+      return `${banner} ${back.note}\n${diff}${notes}`;
     },
   };

@@ -80,9 +80,9 @@ if (roomy.some((m, i) => m.content.length !== roomyBefore[i])) fail('a result wa
 // A window that does NOT fit: compress, oldest first, and STOP once it fits.
 //
 // Sized so compression CAN reach the target with results to spare — that is the only fixture in which
-// "it stopped early" and "it ran out of things to cut" are distinguishable. Seven large old results
-// over a small recent tail: removing about five of them is enough, so two must survive untouched.
-const tight = [...Array.from({ length: 7 }, () => tr(4800)), ...Array.from({ length: 4 }, () => tr(500))];
+// "it stopped early" and "it ran out of things to cut" are distinguishable. Two very large old results,
+// then two eligible smaller ones, then the recent tail: cutting the large pair is enough.
+const tight = [...Array.from({ length: 2 }, () => tr(18_000)), ...Array.from({ length: 2 }, () => tr(2600)), ...Array.from({ length: 4 }, () => tr(500))];
 const tightBefore = tight.map((m) => m.content.length);
 if (tokens(tight) + 500 <= budget * 0.75) fail('fixture is under the compression threshold — the gate would prove nothing');
 const cut = compressOldest(tight, 500);
@@ -104,6 +104,42 @@ if (shrunk.slice(0, -4).every(Boolean)) {
 }
 // Written back into the caller's array: compression is one-way, or the KV prefix moves every round.
 if (tight[0].content.length >= tightBefore[0]) fail('compression was not written back — next round re-does it');
+
+// ONE DEEP CUT. After a pass there must be room for as much work again, or the next pass comes a few
+// rounds later and the server re-reads everything each time (four passes in one ticket, 4.4 min each).
+if (tokens(tight) + 500 > budget * 0.4) fail(`a pass left ${tokens(tight) + 500} of ${budget} tokens — the next one is a few rounds away`);
+// And stubs count as window too: a long session's first-size stubs alone are over the target, so they are cut again.
+const stubs = Array.from({ length: 40 }, () => tr(2000));
+compressOldest(stubs, 500);
+if (tokens(stubs) + 500 > budget * 0.75) fail('old stubs were left at their first size — nothing can bring a long session back under the trigger');
+const cutOnce = stubs.map((m) => m.content);
+compressOldest(stubs, 500);
+if (stubs.some((m, i) => m.content !== cutOnce[i])) fail('a second pass rewrote an already cut result — the prefix moves for nothing');
+
+// ── the start of the prompt stands still between rounds, and between turns ──────────────
+//
+// Whatever moves it makes the server read everything again. A session at the message backstop lost its
+// oldest message on every push, so every round re-read 195k tokens: 5.2 minutes a round, for good.
+{
+  const W = await import('../dist/agent/window.js');
+  const { st, conversationWindow } = await import('../dist/agent/state.js');
+  conversationWindow.length = 0;
+  for (let i = 0; i <= W.WINDOW_HARD_MAX; i++) W.pushToWindow(i % 2 ? 'assistant' : 'user', `message ${i}`);
+  let moved = 0;
+  for (let i = 0; i < 100; i++) {
+    const first = conversationWindow[0];
+    W.pushToWindow(i % 2 ? 'assistant' : 'user', `later ${i}`);
+    if (conversationWindow[0] !== first) moved++;
+  }
+  if (moved) fail(`the oldest message changed in ${moved} of 100 pushes past the backstop — each one is a full re-read`);
+  conversationWindow.length = 0;
+  // The digest of trimmed history stands right after the system prompt, so a new turn may not drop it.
+  const { resetCounters } = await import('../dist/agent/facts.js');
+  st.evictionDigest = 'what was read';
+  resetCounters();
+  if (st.evictionDigest !== 'what was read') fail('a new turn dropped the digest from the front of the prompt — its first round re-reads everything');
+  st.evictionDigest = '';
+}
 
 // ── the ledger: what already ran, always in the prompt ─────────────────────────────
 //

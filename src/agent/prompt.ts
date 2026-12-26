@@ -244,7 +244,7 @@ export function buildMessages(round: number, maxRounds: number): Message[] {
   if (st.evictionDigest) {
     trimmed.splice(1, 0, {
       role: 'user',
-      content: `<earlier-findings>\nHistory before this point was trimmed to fit the context. What this turn had read and run by then:\n\n${st.evictionDigest}\n</earlier-findings>`,
+      content: `<earlier-findings>\nHistory before this point was trimmed to fit the context. What had been read and run by then:\n\n${st.evictionDigest}\n</earlier-findings>`,
     });
   }
   return trimmed;

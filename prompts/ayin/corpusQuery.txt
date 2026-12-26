@@ -1,0 +1,4 @@
+A bug report or task description is below. Name ONLY the functions, methods, classes and module paths most likely involved. Output a single space-separated list of bare identifiers. No prose, no explanation, no markdown.
+
+---
+{{TASK}}

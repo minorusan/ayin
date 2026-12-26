@@ -935,6 +935,12 @@ ok(INJ.domainsOf({ domain: 'legacy' })[0] === 'legacy',
   'a chunk written before domains[] still reports its single domain');
 ok(/not the code/.test(block), 'the block says plainly that these are notes, not the source');
 ok(INJ.corpusBlockFor(IR, 'src/never-mentioned.ts') === null, 'a file with no chunks injects nothing');
+ok(/src\/x\.ts — \d+ answered/.test(INJ.corpusNotesForFiles(IR, ['src/x.ts'])), 'a search that found the file carries its note');
+ok(INJ.corpusNotesForFiles(IR, [join(IR, 'src/x.ts')]) === INJ.corpusNotesForFiles(IR, ['src/x.ts']),
+  'an absolute path finds the same note as a relative one');
+
+ok(INJ.promptStatesTask('fix it', 1) && !INJ.promptStatesTask('yes, go on', 2) && INJ.promptStatesTask('ticket '.repeat(80), 7),
+  'the first prompt and a pasted ticket are looked up, a short follow-up is not');
 
 writeFileSync(join(IR, 'src/x.ts'), 'alpha\nBETA CHANGED\ngamma\n');
 ok(/STALE/.test(INJ.corpusBlockFor(IR, 'src/x.ts')), 'editing the file flips the injected label to STALE');

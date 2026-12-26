@@ -2987,7 +2987,7 @@ console.log('\nmarkdown rendering (dialog body / QA cards)');
   ok(/const head = messages\[0\];/.test(winSrc) && /return \[head, \.\.\.rest(?:, \.\.\.tail)?\]/.test(winSrc),
     'the system message is never evicted — it carries the tools, and it must stay byte-identical for the KV cache');
   {
-    const push = /function pushToWindow[\s\S]{0,1200}?\n}/.exec(winSrc)?.[0] ?? '';
+    const push = /function pushToWindow[\s\S]{0,1800}?\n}/.exec(winSrc)?.[0] ?? '';
     ok(/WINDOW_HARD_MAX/.test(push),
       'pushToWindow bounds MEMORY only; what fits the model is decided at build time, not at push time');
   }

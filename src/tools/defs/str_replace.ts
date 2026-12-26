@@ -1,3 +1,4 @@
+import { csharpNoteBlock } from '../../syntax/csharp-notes.js';
 import type { Tool } from '../base.js';
 import { buildUnifiedDiff, diagnoseMiss, resolveAgainstCwd, suggestSimilarPaths } from '../lib.js';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -86,6 +87,6 @@ export const tool: Tool = {
       if (!back.ok) return `Error: str_replace wrote ${params.path} but the ${back.note}`;
       const diff = buildUnifiedDiff(params.path, before, after);
       noteEdit(resolved, diff);
-      return `${diff}\n(${back.note})`;
+      return `${diff}\n(${back.note})${csharpNoteBlock(resolved, before, after)}`;
     },
   };

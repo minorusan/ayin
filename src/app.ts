@@ -65,7 +65,7 @@ import { checkBangSyntax } from './bang-check.js';
 import { probeEmbeddings } from './indulge/probe.js';
 import { getConfigString, setConfigValue, resetPromptsToDefaults, promptDriftWarnings, KNOWN_CONFIG_KEYS } from './prompts.js';
 import { isCorpusInjection, isLogCoverage, isVerbose, setCorpusInjection, setLogCoverage, setVerbose } from './modes.js';
-import { clearPendingCorpus, corpusForPrompt, setPendingCorpus } from './indulge/inject.js';
+import { clearPendingCorpus, corpusForPrompt, promptStatesTask, setPendingCorpus } from './indulge/inject.js';
 
 // `/embed` for the session, `/embedthis` for one prompt — the same shape as /plan and /qa, because
 // a third convention for the same idea is one more thing to remember.
@@ -1721,9 +1721,9 @@ async function handleInput(text: string): Promise<void> {
     // The label shows the operator's own words until the turn is over and a recap of them is written.
     if (!getGoal()) setGoal(text.slice(0, 80));
 
-    // Corpus lookup for this prompt: the first of the session (it states the task), or when asked.
+    // Corpus lookup for this prompt: when it states a task (the first, or a pasted ticket), or when asked.
     promptsThisSession++;
-    const wantCorpus = isCorpusInjection() && (embedNextTurn || embedSession || promptsThisSession === 1);
+    const wantCorpus = isCorpusInjection() && (embedNextTurn || embedSession || promptStatesTask(text, promptsThisSession));
     embedNextTurn = false;
     if (wantCorpus) {
       setAgentStatus('Checking the corpus...');

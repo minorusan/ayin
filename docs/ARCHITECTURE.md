@@ -686,7 +686,7 @@ more rounds. Thirty-six tool calls' worth of evidence shredded with **42,000 tok
 unused**, after which the agent re-ran greps whose answers it had already been given and thrown away.
 
 `compressOldest` now triggers on the budget: nothing is touched until the prompt passes 75% of it, and
-then only the oldest results, only until the prompt is back under 60%. On a 65k window that threshold is
+then only the oldest results, only until the prompt is back under 35%. On a 65k window that threshold is
 ~47k tokens — above every interactive round this machine has produced, so in practice full history now
 reaches the model and the function does nothing. The four most recent messages are a floor it never
 touches; what actually decides how much history stays verbatim is the budget, which stops as soon as the
@@ -696,6 +696,19 @@ Compression is still **written back** into the window, one-way. A message compre
 arrive compressed next round or every token after it moves and the server re-prefills the whole prompt.
 Demand-driven compression is *kinder* to that cache than the old rule, which re-compressed a
 newly-aged message every round or two and churned the prefix each time.
+
+**One deep cut, not four shallow ones.** Every pass costs one full re-read. It stopped at 60%, which on a
+262k window left 40k tokens of room: one task compressed four times and waited 4.4 minutes after each. A
+result is cut to 2,000 characters first; if that is not enough, to 400 — in a long session the stubs of
+earlier passes are most of the window. The whole result stays available through `full_view`.
+
+**Everything that drops history drops it in one bite.** The message backstop (`WINDOW_HARD_MAX`, 600) removed
+one message per push. A session that reached it re-read its whole prompt on every round from then on, 5.2
+minutes each at 195k tokens. It now cuts to 70%.
+
+**A queued message does not abort a long round.** A message typed while the model works aborts the request so
+the next round can use it, except when the last prompt was over 32k tokens (`rereadIsCostly`): cut off while
+the server is still reading, the read starts from zero. The message is drained before the next round.
 
 The order is deliberate — compress, then let `trimToContext` evict. Losing the middle of an old result
 is a smaller loss than losing the whole message, so eviction is the last resort and not the first thing
@@ -741,7 +754,9 @@ full prompt re-processing … hybrid/recurrent memory"*; ~75 s per round at 50k 
 6c36b7f6). Now `buildMessages` renders the three as one backup and sends it only once history has
 actually been lost — as an `<earlier-findings>` message right after the system prompt, re-rendered when
 `trimToContext` evicts or `compressOldest` masks (`eviction_digest` in the log) and frozen in between,
-so it sits in the stable prefix. `trimToContext` reserves its size. The volatile tail keeps only what
+so it sits in the stable prefix. It also outlives the turn: reset with the other per-turn counters, it
+vanished from the front of the prompt and the first round of the next turn re-read everything (4.6 and 5.4
+minutes in one session). `trimToContext` reserves its size. The volatile tail keeps only what
 genuinely changes between rounds: the round counter, blocked calls, plan progress, the CTA reminder.
 
 **Per-turn context lives in the system message** (`<turn_context>`): the task line (dropped when the
@@ -4371,6 +4386,7 @@ match before writing, so the line number costs nothing.
 | File seen whole in `bash` output (`cat f`) | counts as a whole-file read — only when the file is named in the command and its full text appears verbatim in the result the model received |
 | Lines seen in `grep`/`bash` hits (`path:N:text`, `path-N-text`) | each line counts as read — only when `text` equals line N on disk |
 | Any successful write | result carries `read back from disk: N B, byte-identical` |
+| A `.cs` write in a Unity project | also names what the text proves will not compile (`syntax/csharp-notes.ts`, below) |
 
 Both tools return the refusal as an `Error:` string rather than throwing, which is the contract
 `edit-truth.ts` reads to count an attempt as not-landed. The holes in the rule are as deliberate as the
@@ -4378,6 +4394,15 @@ rule: a guard that fires on correct behaviour is one the next person deletes who
 check with it. The single exemption is `waiveReadOnce`, used only by the headless CTA force-write in
 `agent/endings.ts`, where a refusal would mean the run delivers nothing at all — one path, consumed on use, and
 the read-back still applies.
+
+**C# notes** (`syntax/csharp-notes.ts`). Without the editor installed nothing compiles a Unity project, and one
+session handed over five compile errors as finished work. Four kinds need no compiler: a type of the project
+that no `using` reaches, a MonoBehaviour or ScriptableObject in a file of another name, a field initializer in
+a struct, and the remaining uses of a method whose parameters changed. They are appended to the result of
+`write_file` and `str_replace`; the write has landed, since half a change is normally broken until the other
+half exists. Only what the edit introduced is reported: a name the file already used compiled before, and the
+regexes cannot tell a library type from a project type of the same name. Extension methods, overloads and
+anything else that needs types resolved are not covered.
 
 `npm run check:readguard` asserts every row above against the real tools in a temp directory.
 
@@ -6041,14 +6066,14 @@ down, `corpus_search` silently falls back to the keyword path — the header say
 
 | | |
 |---|---|
-| **first prompt of a session** | automatic — it states the task, which is the one moment a prompt is reliably worth embedding |
+| **a prompt that states a task** | automatic — the first of a session, or any of 400 characters and more (a pasted ticket) (`promptStatesTask`) |
 | `/embed` · `/embed off` | every prompt this session |
 | `/embedthis <question>` | one prompt only |
 
 A prompt is a much worse retrieval key than a file path: a large share of turns are `continue`,
 `yes`, `now the other one`, and embedding those returns noise with a confident score. The operator
-knows their intent; a cosine value guesses at it — so this is opt-in, with the first prompt as the
-exception. Prompts under three words are skipped outright.
+knows their intent; a cosine value guesses at it — so this is opt-in, with a prompt that states a task as the
+exception. The query is not the prompt: one call (`corpusQuery.txt`) names the identifiers to look for. Prompts under three words are skipped outright.
 
 The block rides in the turn's `<turn_context>` (prepended to the turn's prompt message) inside `<corpus>` —
 it changes every turn by definition, so there it is appended history and invalidates nothing, and in the per-round tail it would cost a
@@ -6499,7 +6524,7 @@ path finishes the write already in flight, appending only the bytes that did not
   `ragChunks`, `ragChars`, `embedCalls`, `embedMs`, `retrieveMs`, attr `ayin.embed_model` — zeros
   included.
 - *Retrieval* (`indulge/inject.ts`, kind `retrieval`): `rag.prompt` (the operator's prompt), `rag.search`
-  (`corpus_search`, explore), `rag.fileNotes` (read_file), `rag.searchNotes` (grep) — `chunks`, `chars`,
+  (`corpus_search`, explore), `rag.fileNotes` (read_file), `rag.searchNotes` (grep, whose paths may be absolute) — `chunks`, `chars`,
   attr `mode`. Each also adds `rag.calls` / `rag.chunks` / `rag.chars` to the node that was current, so a
   tool call says how much RAG it carried without code in the tool.
 - *Embedding* (`indulge/embed.ts`, kind `embedding`): `embed.query` / `embed.batch` — `texts`, `chars`,

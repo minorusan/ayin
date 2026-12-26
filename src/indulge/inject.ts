@@ -24,6 +24,7 @@
  * rather than permanent, and it never churns the KV-cached prefix.
  */
 
+import { relative, resolve } from 'node:path';
 import { log } from '../log.js';
 import { currentTrace, trace } from '../trace.js';
 import { isCorpusInjection } from '../modes.js';
@@ -114,7 +115,10 @@ export function corpusNotesForFiles(repoPath: string, files: string[]): string {
 function corpusNotesForFilesInner(repoPath: string, files: string[]): string {
   if (!isCorpusInjection() || files.length === 0) return '';
   const out: string[] = [];
-  for (const file of files.slice(0, SEARCH_NOTE_FILES)) {
+  for (const found of files.slice(0, SEARCH_NOTE_FILES)) {
+    // Chunks are keyed by repo-relative path; grep reports whatever form its `path` was given in, and the
+    // agent is told to use absolute ones — so every note was looked up by a key that cannot exist.
+    const file = relative(repoPath, resolve(repoPath, found));
     const all = chunksForFile(repoPath, file);
     if (all.length === 0) continue;
     const usable = all
@@ -494,6 +498,19 @@ export function clearPendingCorpus(): void { pending = null; }
  * Short and anaphoric prompts are skipped outright: "continue" and "yes" carry no query, and a
  * retrieval keyed on them is noise dressed as evidence.
  */
+/** Enough to carry the repro snippet, which is where the identifiers usually are. */
+const QUERY_SOURCE_CHARS = 1800;
+/** K=10 is where recall plateaus; past it the curve is flat and the tokens are wasted. */
+const PROMPT_INJECT_LIMIT = 8;
+
+/** A prompt this long states a task (a pasted ticket, a spec), wherever in the session it comes. */
+const TASK_PROMPT_CHARS = 400;
+
+/** Is this prompt worth a lookup nobody asked for? The first of a session, or one that states a task. */
+export function promptStatesTask(prompt: string, nth: number): boolean {
+  return nth === 1 || prompt.trim().length >= TASK_PROMPT_CHARS;
+}
+
 /**
  * ASK THE MODEL WHAT TO SEARCH FOR, THEN SEARCH. Measured over 20 real runs against the
  * files the real fix touches:
@@ -518,15 +535,6 @@ export function clearPendingCorpus(): void { pending = null; }
  * Fail-soft by design: if the call errors or returns nothing usable, fall back to the prompt itself,
  * which is exactly the old behaviour and still worth 10%.
  */
-const QUERY_PROMPT = 'A bug report or task description is below. Name ONLY the functions, methods, '
-  + 'classes and module paths most likely involved. Output a single space-separated list of bare '
-  + 'identifiers. No prose, no explanation, no markdown.\n\n---\n';
-
-/** Enough to carry the repro snippet, which is where the identifiers usually are. */
-const QUERY_SOURCE_CHARS = 1800;
-/** K=10 is where recall plateaus; past it the curve is flat and the tokens are wasted. */
-const PROMPT_INJECT_LIMIT = 8;
-
 async function identifierQuery(prompt: string): Promise<string> {
   try {
     // IMPORTED LAZILY, ON PURPOSE. A top-level import of '../llm/manager.js' pulls its module
@@ -534,7 +542,8 @@ async function identifierQuery(prompt: string): Promise<string> {
     // module's `activeContextTokens()` — check:indulge went from green to three failures about window
     // budgeting the moment the import was added, with no behavioural change to retrieval at all.
     const { llmCall } = await import('../llm/manager.js');
-    const said = (await llmCall(QUERY_PROMPT + prompt.slice(0, QUERY_SOURCE_CHARS))).trim();
+    const { getPrompt } = await import('../prompts.js');
+    const said = (await llmCall(getPrompt('corpusQuery', { TASK: prompt.slice(0, QUERY_SOURCE_CHARS) }))).trim();
     // A model that answers in prose has not given us identifiers; the raw prompt is no worse.
     const flat = said.replace(/\s+/g, ' ').slice(0, 300);
     if (!flat || flat.split(' ').length > 40) return prompt;
