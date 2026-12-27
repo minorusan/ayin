@@ -26,7 +26,7 @@ States with their clips and clip lengths, and per transition the two things the 
     ayin unity prefab_edit Assets/Prefabs/Widget.prefab \
       --object Root --component RectTransform --property m_Pivot.x --value 0.25
 
-Sets ONE property, surgically — the file differs by one line, which is also the proof nothing else moved. `--asset` takes a file NAME and resolves it to a guid, keeping the existing fileID and type so the reference stays valid; `--value` writes a scalar as given, including one field of a vector (`m_Pivot.x`). Address the target exactly as `unity prefab` prints it, or `--component '#<fileID>'` when two components share a class.
+Sets ONE property, surgically — the file differs by one line, which is also the proof nothing else moved. `--asset` takes a file NAME and resolves it to a guid, keeping the existing fileID and type so the reference stays valid; `--value` writes a scalar as given, including one field of a vector (`m_Pivot.x`); `--to Panel/CloseButton/Button` points at a component in the same file, and refuses one the script's field cannot hold. Address the target exactly as `unity prefab` prints it, or `--component '#<fileID>'` when two components share a class.
 
 It refuses rather than guesses: an ambiguous asset or object name, a property that is a map rather than a leaf, and a reference whose class does not match the field — `--asset GameConfig.asset` into `m_FontAsset` is a field Unity reads as null. The refusal names the way through. Properties only: it adds and removes nothing.
 

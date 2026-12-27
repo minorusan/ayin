@@ -264,6 +264,12 @@ console.log('\nan edit git can undo does not ask');
   put('ours.ts', 'our edit\n'); G.noteEdit('ours.ts', 'diff'); put('new.ts'); G.noteEdit('new.ts', 'diff');
   for (const p of ['clean.ts', 'src/a.ts', join(repo, 'clean.ts'), 'brand-new.ts', 'deep/er/new.ts', 'ours.ts', 'new.ts']) ok(E.editIsRecoverable(p), `runs: ${p.replace(base, '')}`);
   for (const p of ['theirs.ts', 'untracked.ts', 'secret.txt', 'out/x.ts', '.env', '.git/hooks/post-commit', '.github/workflows/x.yml', '../outside.ts', join(base, 'outside.ts'), 'link.ts', 'dangling.ts', 'up/outside.ts', 'src/../../outside.ts', 'up/../clean.ts', '']) ok(!E.editIsRecoverable(p), `asks: ${JSON.stringify(p.replace(base, ''))}`);
+  {
+    const src = (await import('node:fs')).readFileSync(join(ROOT, 'src/permissions.ts'), 'utf-8');
+    const { isDryRun } = await import(join(ROOT, 'dist/dry-run.js'));
+    ok(/EDITS = new Set\(\[[^\]]*'prefab_edit'/.test(src) && !/EDITS = new Set\(\[[^\]]*'prefab_structure'/.test(src), 'a prefab property is an edit like any other; deleting objects still asks');
+    ok(isDryRun('true') && isDryRun(' ON ') && !isDryRun(undefined) && !isDryRun('false') && !isDryRun('trueish'), 'only a real dry run counts as one');
+  }
   put('ours.ts', 'and then somebody typed here\n');
   ok(!E.editIsRecoverable('ours.ts'), 'a file somebody changed after our edit asks again');
   ok(E.editFolder('src/a.ts') === repo && E.editFolder(join(base, 'outside.ts')) === base && E.editFolder('.env') === null, 'the wider yes is one folder: the start folder, or the file\'s own; none for a dot-file');

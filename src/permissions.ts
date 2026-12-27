@@ -17,6 +17,7 @@
  * all about harmless things, which is how an operator learns to press "Allow all bash".
  */
 
+import { isDryRun } from './dry-run.js';
 import { showDialog, type DialogOption } from './dialog.js';
 import { log } from './log.js';
 import { HEADLESS } from './ui.js';
@@ -92,7 +93,9 @@ const READERS = new Set(['explore', 'status', 'find_references', 'expand_method'
   'full_view', 'animator_inspect', 'prefab_inspect', 'unity_tests_which']);
 
 /** One approval covers both: the operator says yes to edits in a folder, not to a tool. */
-const EDITS = new Set(['write_file', 'str_replace']);
+const EDITS = new Set(['write_file', 'str_replace', 'prefab_edit']);
+/** Tools whose dry run writes nothing, so asking about it asks about a look. */
+const DRY_RUNNERS = new Set(['prefab_edit', 'prefab_structure']);
 const editFolders = new Set<string>();
 
 /** The model server's ports. Looking at pages on this machine must not become a way around its endpoint. */
@@ -247,7 +250,9 @@ function getPrimaryParam(tool: string, params: Record<string, string>): string {
   switch (tool) {
     case 'bash': return params.command || '';
     case 'write_file':
-    case 'str_replace': return params.path || '';
+    case 'str_replace':
+    case 'prefab_edit':
+    case 'prefab_structure': return (params.path || '').trim();
     case 'plan': return params.goal || '';
     case 'build': return params.plan_file || '';
     default: return Object.values(params)[0] || '';
@@ -346,6 +351,7 @@ export async function checkPermission(
   }
   const auto = (rule: string): PermissionResult => { log('INFO', 'permission_auto', { tool, rule, param: primaryValue.slice(0, 200) }); return 'allow'; };
   if (READERS.has(tool) || (tool === 'bash' && readsOnly(primaryValue))) return auto('read');
+  if (DRY_RUNNERS.has(tool) && isDryRun(params.dry_run)) return auto('dry-run');
 
   const noWayBack = tool === 'bash' ? irreversibleShellOp(primaryValue) : null;
   if (!noWayBack && isWhitelisted(tool, params)) return 'allow';

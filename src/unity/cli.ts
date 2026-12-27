@@ -32,7 +32,7 @@ const USAGE = `unity — Unity assets and tests, without opening the Editor
 
   ayin unity prefab <file>              hierarchy, components, every guid resolved
   ayin unity animator <file.controller> states, transitions, exit time, clip overlap
-  ayin unity prefab_edit <file> --property P (--value V | --asset NAME) [--object O] [--component C]
+  ayin unity prefab_edit <file> --property P (--value V | --asset NAME | --to PATH/COMPONENT) [--object O] [--component C]
   ayin unity test <Asm1,Asm2>           run those test assemblies · --failed · -v
   ayin unity test --assemblies          what can be run, and which are PlayMode
 
@@ -141,7 +141,7 @@ async function prefabEditCmd(argv: string[]): Promise<number> {
   const { flags, rest } = parseArgs(argv);
   const file = rest[0];
   if (!file || !flags.property) {
-    err('ayin unity prefab_edit <file> --property P (--value V | --asset NAME) [--object O] [--component C]');
+    err('ayin unity prefab_edit <file> --property P (--value V | --asset NAME | --to PATH/COMPONENT) [--object O] [--component C]');
     return 1;
   }
   const path = abs(file);
@@ -151,7 +151,7 @@ async function prefabEditCmd(argv: string[]): Promise<number> {
   const result = await setPrefabProperty({
     file: path, root,
     object: flags.object, component: flags.component, property: flags.property,
-    value: flags.value, asset: flags.asset,
+    value: flags.value, asset: flags.asset, to: flags.to,
   });
   if (!result.ok) { err(result.error); return 1; }
   out(`${result.target} · ${result.rule}`);

@@ -1,5 +1,6 @@
 import type { Tool } from '../base.js';
 import { existsSync, statSync } from 'node:fs';
+import { isDryRun } from '../../dry-run.js';
 import { resolveAgainstCwd } from '../lib.js';
 import { isInspectable } from '../../prefab/map.js';
 import { projectRootFor } from '../../prefab/edit.js';
@@ -41,7 +42,7 @@ export const tool: Tool = {
       object: params.object.trim(),
       to: params.to?.trim(),
       component: params.component?.trim() || undefined,
-      dryRun: /^(true|1|yes|on)$/i.test((params.dry_run ?? '').trim()),
+      dryRun: isDryRun(params.dry_run),
     };
     const op = params.op.trim().toLowerCase();
     const result = op === 'reparent' ? reparentInPrefab(req)

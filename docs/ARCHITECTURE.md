@@ -5187,7 +5187,8 @@ the numbers and not the wiring, which is the half a Unity bug usually lives in. 
 **A reference of the wrong type is named** (`types.ts`). Unity loads it as null and says nothing, and in the file
 a Button and an Image are both `MonoBehaviour`. The field's type is read from the C# script and compared with the
 target, only when both are Unity's own types; its UI scripts are known by guid, since their package is on disk only
-where an editor unpacked it.
+where an editor unpacked it. `prefab_edit` with `to=Panel/CloseButton/Button` writes such a reference by path and
+refuses the same mismatch.
 
 **The parser (`yaml.ts`) exists to locate, not to model.** Every node carries its line span, because an edit
 must replace those bytes and leave the rest alone. Two shapes in Unity's dialect fail SILENTLY and both were
@@ -6471,10 +6472,11 @@ Decided by what a call DOES, not by the tool's name. First match wins:
 6. Approved earlier in this session: runs. Approvals are not kept over a restart.
 7. An edit git can undo runs (`edit-scope.ts`): inside the start folder, not ignored, no dot-file or dot-folder, no link out
    of it, and the file is new, committed as it stands, or exactly as this session left it. Uncommitted work of
-   anybody else asks.
+   anybody else asks. `prefab_edit` is such an edit; `prefab_structure`, which deletes and moves objects, asks. A dry
+   run of either writes nothing and runs.
 8. Anything else asks: once / something wider / deny.
 
-The wider yes covers an effect. For an edit it is one folder, for both edit tools. For a shell command it is a
+The wider yes covers an effect. For an edit it is one folder, for all edit tools. For a shell command it is a
 prefix that says what runs: `node test.mjs`, never `node`, `python3 -c` or `curl -s`. Before, "Allow all
 write_file" meant any path on the disk, "Allow all bash" included `rm -rf`, and one long session asked 137 times in
 219 calls. Unasked calls are logged as `permission_auto` with the rule that let them through.

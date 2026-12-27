@@ -26,6 +26,7 @@ import { findAssetByName, relToRoot, resolveGuids, type AssetRef } from './refs.
 import { buildUnifiedDiff } from '../tools/lib.js';
 import { gateWrite } from '../entangle/index.js';
 import { ensureToolRuntime } from '../tool-wiring.js';
+import { declaredType, wrongType } from './types.js';
 import { log } from '../log.js';
 
 // Imports a tool module directly, so it wires the tool runtime itself rather than depending on whoever
@@ -76,6 +77,8 @@ export interface EditRequest {
   dryRun?: boolean;
   /** An asset FILE NAME to point this property at. Mutually exclusive with `value`. */
   asset?: string;
+  /** `Panel/CloseButton/Button`: a component, or a GameObject, in this same file. */
+  to?: string;
 }
 
 export type EditResult =
@@ -271,6 +274,9 @@ async function refText(req: EditRequest, existing: YValue | null): Promise<{ tex
       + `exactly (or the asset's 32-character guid):\n  ${found.matches.map((m) => m.path).join('\n  ')}` };
   }
   const target = found.matches[0];
+  if (join(req.root, target.path) === req.file) {
+    return { error: `"${req.asset}" is the file being edited, so this would point at the prefab as a whole. For something inside it pass to=<hierarchy path>/<component>` };
+  }
   const old = existing ? parseRef(existing.raw) : null;
 
   if (old?.guid && old.type !== undefined) {
@@ -310,6 +316,31 @@ async function refText(req: EditRequest, existing: YValue | null): Promise<{ tex
   };
 }
 
+/** A reference inside the file: only an id, so what it points at is checked against the script's own field. */
+async function localText(req: EditRequest, owner: YDocument, existing: YValue, docs: YDocument[]): Promise<{ text: string; rule: string } | { error: string }> {
+  if (!parseRef(existing.raw)) return { error: `${req.property} holds ${existing.raw || 'nothing'}, which is not a reference` };
+  const paths = objectPaths(docs);
+  const asObject = paths.get(req.to!) ?? [];
+  let id: string;
+  let type: string;
+  if (asObject.length > 1) return { error: `"${req.to}" names ${asObject.length} GameObjects in this file — use value={fileID: <id>} with the one you mean: ${asObject.map((d) => d.fileId).join(', ')}` };
+  if (asObject.length === 1) [id, type] = [asObject[0].fileId, 'GameObject'];
+  else {
+    const cut = req.to!.lastIndexOf('/');
+    if (cut < 1) return { error: `no GameObject at "${req.to}". Pass to=<hierarchy path>/<component>. Paths: ${[...paths.keys()].slice(0, 10).join(', ')}` };
+    const hit = await locate({ ...req, object: req.to!.slice(0, cut), component: req.to!.slice(cut + 1) }, docs);
+    if ('error' in hit) return { error: hit.error };
+    [id, type] = [hit.doc.fileId, hit.label.split(' ')[0]];
+  }
+  const guid = parseRef(entry(owner.body, 'm_Script')?.raw ?? '')?.guid;
+  const script = guid ? (await resolveGuids(req.root, [guid])).get(guid) : undefined;
+  if (script?.path && existsSync(join(req.root, script.path))) {
+    const wrong = wrongType(declaredType(readFileSync(join(req.root, script.path), 'utf-8'), req.property), type);
+    if (wrong) return { error: `${req.to} is ${type}. ${wrong}` };
+  }
+  return { text: `{fileID: ${id}}`, rule: `reference to ${type} in this file` };
+}
+
 /**
  * Set one property. Nothing structural: no components added, no objects created, no hierarchy moved.
  *
@@ -318,12 +349,9 @@ async function refText(req: EditRequest, existing: YValue | null): Promise<{ tex
  */
 export async function setPrefabProperty(req: EditRequest): Promise<EditResult> {
   if (!existsSync(req.file)) return { ok: false, error: `file not found: ${req.file}` };
-  if (req.value !== undefined && req.asset !== undefined) {
-    return { ok: false, error: 'pass value= or asset=, not both — one is a scalar, the other is a reference' };
-  }
-  if (req.value === undefined && req.asset === undefined) {
-    return { ok: false, error: 'nothing to set: pass value=<scalar> or asset=<file name>' };
-  }
+  const given = [req.value, req.asset, req.to].filter((v) => v !== undefined).length;
+  if (given > 1) return { ok: false, error: 'pass value=, asset= or to=, not both — each is a different way to fill the field' };
+  if (given === 0) return { ok: false, error: 'nothing to set: pass value=<scalar>, asset=<file name> or to=<object in this file>' };
 
   const before = readFileSync(req.file, 'utf-8');
   const file = parseUnityYaml(req.file, before);
@@ -344,7 +372,7 @@ export async function setPrefabProperty(req: EditRequest): Promise<EditResult> {
     const parent = at(located.doc.body, req.property.slice(0, cut));
     const leaf = req.property.slice(cut + 1);
     if (parent?.kind === 'flow' && new RegExp(`[{,]\\s*${leaf}\\s*:`).test(parent.raw)) {
-      if (req.asset !== undefined) {
+      if (req.value === undefined) {
         return { ok: false, error: `"${req.property}" is a field inside ${req.property.slice(0, cut)} — a reference cannot go there; pass value=` };
       }
       const rewrittenFlow = parent.raw.replace(
@@ -434,7 +462,7 @@ export async function setPrefabProperty(req: EditRequest): Promise<EditResult> {
    * `{r: 0.5, g: 0.5}` is a legitimate whole-map rewrite. Anything else names the fields instead —
    * which is the syntax the dotted path already supports and this message now points at.
    */
-  if (req.asset === undefined && value.kind === 'flow' && /^\{/.test(value.raw.trim())) {
+  if (req.value !== undefined && value.kind === 'flow' && /^\{/.test(value.raw.trim())) {
     // ASSET WRITES ARE EXEMPT, AND THE GATE CAUGHT ME OVER-REACHING. A reference is `{fileID: …,
     // guid: …, type: 2}` — itself a flow map, built by `refText` rather than typed by the caller —
     // so the first version of this guard refused every reference swap the tool exists to make. The
@@ -456,8 +484,8 @@ export async function setPrefabProperty(req: EditRequest): Promise<EditResult> {
 
   let replacement: string;
   let rule: string;
-  if (req.asset !== undefined) {
-    const built = await refText(req, value);
+  if (req.asset !== undefined || req.to !== undefined) {
+    const built = req.to !== undefined ? await localText(req, located.doc, value, file.documents) : await refText(req, value);
     if ('error' in built) return { ok: false, error: built.error };
     replacement = built.text;
     rule = built.rule;

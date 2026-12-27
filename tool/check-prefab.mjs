@@ -343,6 +343,17 @@ ok(/component, so the address ends there/.test(tooDeep),
   mkdirSync(join(project, deep), { recursive: true });
   ok(projectRootFor(join(project, deep, 'P.prefab')) === project, 'the project is found from twelve folders down');
   ok(/_close: → Button on X$/m.test(await inspect.execute({ path: join(project, 'Assets', 'Popup.prefab') })), 'and the right one says nothing');
+  const P = join(project, 'Assets', 'Popup.prefab');
+  const wire = (extra) => setPrefabProperty({ file: P, root: project, object: 'X', component: 'Popup', property: '_close', ...extra });
+  write('Assets/Popup.prefab', popup(3));
+  meta('Assets/Popup.prefab', 'cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd');
+  const refusedWire = await wire({ to: 'X/Image' });
+  ok(!refusedWire.ok && /declares Button/.test(refusedWire.error), 'to= refuses a component the field cannot hold', refusedWire.error);
+  const self = await wire({ asset: 'Popup.prefab' });
+  ok(!self.ok && /to=/.test(self.error), 'asset= naming the file itself points to to=', self.error);
+  ok(!(await wire({ to: 'X/Button', value: '1' })).ok && !(await wire({ to: 'Nope/Button' })).ok, 'two targets, or an unknown path, are refused');
+  ok((await wire({ to: 'X/Button', dryRun: true })).ok && readFileSync(P, 'utf-8') === popup(3), 'a dry run of to= writes nothing');
+  ok((await wire({ to: 'X/Button' })).ok && readFileSync(P, 'utf-8') === popup(4), 'to= wires the field and changes only that line');
   ok(T.declaredType('  public UnityEngine.UI.Button closeButton;', 'closeButton') === 'Button', 'a qualified type name is read');
 }
 
