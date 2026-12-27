@@ -95,6 +95,12 @@ export const tool: Tool = {
       ? '\n\nWARNING: it made NO tool calls, so it changed nothing. Treat its report as a proposal, not as work done, and verify before moving on.'
       : '';
 
+    // The model never answered, so there is no work to check and nothing for a better-worded task to fix.
+    // Without the reason the parent read "0 tool calls" and sent the same task three times.
+    if (result.modelError) {
+      return `${head}\n\nIts model could not be reached: ${result.modelError}\nThe task was not the cause. Do not send it again; tell the user this reason.`;
+    }
+
     /**
      * THE PHASE BOUNDARY, AND THE ONLY ONE THERE IS.
      *

@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { log } from './log.js';
 import { postmortemEnabled } from './postmortem.js';
 import { getConfigString, getPrompt } from './prompts.js';
+import { allowedHere, sessionVendor } from './llm/session-choice.js';
 import { backgroundEnv, inBackground, providerUsable } from './background.js';
 
 /** How deep we already are. `0` is the operator's own session; `1` is a subagent it spawned. */
@@ -168,6 +169,8 @@ export function withheldRedirect(name: string): string | null {
 }
 
 export interface SubagentResult {
+  /** Why the child's model could not be reached, or ''. The task was never judged, so repeating it is no fix. */
+  modelError?: string;
   ok: boolean;
   /** What the subagent said when it finished — its answer, not its transcript. */
   report: string;
@@ -281,6 +284,14 @@ export function subagentProgressLines(lines: string[], state: ProgressState = { 
   return out;
 }
 
+/** How a headless run says its model call failed — written by `app.ts`, read back by the parent. */
+export const MODEL_ERROR_PREFIX = 'ayin: model error — ';
+
+export function modelErrorIn(output: string): string {
+  const line = output.split('\n').find((l) => l.startsWith(MODEL_ERROR_PREFIX));
+  return line ? line.slice(MODEL_ERROR_PREFIX.length).trim() : '';
+}
+
 export function extractReport(stdout: string): { report: string; toolCalls: number } {
   const upToHandoff = stdout.split('--- HANDOFF')[0];
   const toolCalls = (stdout.match(HEADLESS_TOOL_HEADER) ?? []).length;
@@ -359,16 +370,17 @@ export async function runSubagent(task: string, opts: SubagentOpts = {}): Promis
  * paying a hosted model for. Tying them together means either paying flagship rates to arbitrate or
  * implementing on whatever happens to be resident.
  *
- * Empty by default: with nothing set, a child inherits exactly as before, and nobody acquires a bill by
- * upgrading.
+ * Empty by default: with nothing set, a child runs on what the SESSION runs on, a hosted vendor chosen
+ * with `/model` included. And `/model local` outranks this setting: a session told to stay local starts
+ * no hosted child (`llm/session-choice.ts`).
  *
  * STORED, NOT PER-SESSION, for the same reason `/indulge-model` is: a subagent runs unattended, often
  * from a headless parent in another terminal, and a setting that died with the session would silently
  * not apply to the run it was set for.
  */
 export function subagentModelEnv(): Record<string, string> {
-  const provider = (getConfigString('subagentProvider') ?? '').trim().toLowerCase();
-  if (!provider) return {};
+  const provider = allowedHere((getConfigString('subagentProvider') ?? '').trim().toLowerCase());
+  if (!provider) return sessionVendor() ? { AYIN_LLM_PROVIDER: sessionVendor() } : {};
   if (!providerUsable(provider, 'subagentProvider')) return {};
   const model = (getConfigString('subagentModel') ?? '').trim();
   const env: Record<string, string> = { AYIN_LLM_PROVIDER: provider };
@@ -531,9 +543,10 @@ async function spawnSubagent(task: string, opts: SubagentOpts = {}): Promise<Sub
       if (settled) return;
       settled = true;
       const { report, toolCalls } = extractReport(out);
+      const modelError = modelErrorIn(out);
       const ms = Date.now() - started;
-      log('INFO', 'subagent_done', { ok: String(ok), toolCalls: String(toolCalls), ms: String(ms) });
-      resolve({ ok, report: note ? `${note}\n${report}`.trim() : report, toolCalls, ms, plan: planFile ? resolvePath(planFile) : undefined });
+      log('INFO', 'subagent_done', { ok: String(ok), toolCalls: String(toolCalls), ms: String(ms), modelError });
+      resolve({ ok, modelError, report: note ? `${note}\n${report}`.trim() : report, toolCalls, ms, plan: planFile ? resolvePath(planFile) : undefined });
     };
 
     /**

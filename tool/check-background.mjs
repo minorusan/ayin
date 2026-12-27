@@ -238,5 +238,70 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     '  → …and with no test script it says "not checked", which is different from "passed"', tests.detail.slice(0, 60));
 }
 
+// ── /model local covers what the session starts; no credit is a reason, not a wait ───────────────────
+//
+// A session told to stay local started subagents on the stored hosted provider. Run in child processes
+// with their own home, against a fake OpenAI on loopback that counts what reaches it.
+{
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { createServer } = await import('node:http');
+  const { spawn } = await import('node:child_process');
+  // One home per process: the probe rewrites its own config.
+  const homes = [];
+  const newHome = () => {
+  const home = mkdtempSync(join(tmpdir(), 'ayin-local-'));
+  homes.push(home);
+  mkdirSync(join(home, '.ayin-cli'), { recursive: true });
+  writeFileSync(join(home, '.ayin-cli', 'prompts.json'), JSON.stringify({ config: { llmProvider: 'openai', subagentProvider: 'openai', backgroundProvider: 'openai' } }));
+  return home;
+  };
+  let hits = 0;
+  const server = createServer((req, res) => {
+    hits++; req.resume();
+    if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); res.end('{"data":[{"id":"gpt-5.6-luna"}]}'); return; }
+    res.statusCode = 429; res.setHeader('content-type', 'application/json');
+    res.end('{"error":{"message":"You have no credits remaining.","code":"insufficient_quota"}}');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const run = (args, env = {}) => new Promise((done) => {
+    const home = newHome();
+    const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(AYIN_|OPENAI_|LLM_)/.test(k)));
+    const c = spawn(process.execPath, args, { cwd: home, stdio: ['ignore', 'pipe', 'pipe'], env: { ...base, HOME: home, OPENAI_API_KEY: 'not-a-key', OPENAI_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`, ...env } });
+    let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
+    const timer = setTimeout(() => c.kill('SIGKILL'), 45_000);
+    c.on('close', (code) => { clearTimeout(timer); done({ code, out }); });
+  });
+  const url = (f) => JSON.stringify(pathToFileURL(join(ROOT, 'dist', f)).href);
+  const probe = `
+    const sel = await import(${url('llm/select.js')}); const sub = await import(${url('subagents.js')});
+    const back = await import(${url('background.js')}); const pick = await import(${url('model-picker.js')});
+    const seen = {};
+    seen.stored = [sub.subagentModelEnv().AYIN_LLM_PROVIDER, back.backgroundProviderName()];
+    process.env.AYIN_LOCAL_ONLY = '1'; sel.resetProviderResolution();
+    seen.pinned = [sub.subagentModelEnv().AYIN_LLM_PROVIDER ?? '', back.backgroundProviderName(), Object.keys(back.backgroundEnv()).length, (await sel.llmProvider()).name];
+    delete process.env.AYIN_LOCAL_ONLY; sel.resetProviderResolution();
+    const { setConfigValue } = await import(${url('prompts.js')});
+    setConfigValue('llmProvider', 'direct');
+    sel.setProviderOverride('openrouter');
+    await pick.handleModelCommand('local');
+    seen.left = [(await sel.llmProvider()).name, process.env.AYIN_LOCAL_ONLY ?? ''];
+    console.log('SEEN ' + JSON.stringify(seen)); process.exit(0);`;
+  const [p1, p2] = await Promise.all([
+    run(['--input-type=module', '-e', probe, '--', '-p']),
+    run([join(ROOT, 'dist/index.js'), '-p', 'Read the file a.txt and say what it holds.']),
+  ]);
+  const seen = JSON.parse(/SEEN (.*)/.exec(p1.out)?.[1] ?? '{}');
+  ok(seen.stored?.join() === 'openai,openai', 'a stored hosted preference applies to an ordinary session', JSON.stringify(seen.stored) ?? p1.out.slice(-300));
+  ok(seen.pinned?.slice(0, 3).join() === ',,0' && seen.pinned[3] !== 'openai', '  → and to nothing once the session is local-only', JSON.stringify(seen.pinned));
+  ok(['direct', 'resource'].includes(seen.left?.[0]) && seen.left[1] === '1', '/model local leaves any hosted vendor, not only OpenAI, and pins the session', JSON.stringify(seen.left));
+  const { modelErrorIn } = await import(pathToFileURL(join(ROOT, 'dist/subagents.js')).href);
+  ok(hits > 0 && p2.code === 1 && /no credits/.test(modelErrorIn(p2.out)), 'an empty account ends a headless run at once with exit 1 and its reason', `exit ${p2.code} · ${modelErrorIn(p2.out)}`);
+  hits = 0;
+  const p3 = await run([join(ROOT, 'dist/index.js'), '-p', 'Read the file a.txt and research it.'], { AYIN_LOCAL_ONLY: '1', AYIN_MODEL_URL: 'http://127.0.0.1:9' });
+  ok(hits === 0, '  → and a local-only run sends the hosted endpoint nothing, even when the local one is down', `exit ${p3.code}, ${hits} request(s)`);
+  server.close(); for (const h of homes) rmSync(h, { recursive: true, force: true });
+}
+
 console.log(fails === 0 ? '\nbackground check: ok' : `\nbackground check: ${fails} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

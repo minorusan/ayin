@@ -36,7 +36,8 @@ import { showDialog, type DialogOption } from './dialog.js';
 import { setConfigValue } from './prompts.js';
 import { llmProvider, llmProviderName, setProviderOverride, providerOverrideName, resetProviderResolution } from './llm/select.js';
 import { openAiKey, openAiModel, setOpenAiModel, setVendorModel } from './llm/providers/openai.js';
-import { VENDORS, VENDOR_IDS, vendor } from './llm/vendors.js';
+import { VENDORS, VENDOR_IDS, isVendorId, vendor } from './llm/vendors.js';
+import { setLocalOnly } from './llm/session-choice.js';
 import { providerCredential } from './llm/providers/runtime.js';
 import { noKeyMessage, writeOpenAiModel } from './tools/credentials/openai.js';
 import { writeVendorModel } from './tools/credentials/compat.js';
@@ -300,6 +301,7 @@ async function handleProviderChoice(want: string): Promise<boolean> {
       addMessage('system', `${alt.label} is unreachable or rejected the key — staying on the local provider. Re-check with /${alt.id}.`);
       return true;
     }
+    setLocalOnly(false);
     if (!REMOTE) setConfigValue('llmProvider', alt.id);
     resetModelResolution();
     await refreshActiveModel();
@@ -324,6 +326,7 @@ async function handleProviderChoice(want: string): Promise<boolean> {
     // as long as this process — and `ayin indulge`, `ayin explain`, `ayin watch` and the next TUI
     // are all different processes. The operator picks a provider once; every later invocation has to
     // honour that without being told again on the command line.
+    setLocalOnly(false);
     if (!REMOTE) setConfigValue('llmProvider', 'openai');
     resetModelResolution(); // a new provider serves a different model — never inherit the old id
     await refreshActiveModel();
@@ -346,7 +349,8 @@ async function handleProviderChoice(want: string): Promise<boolean> {
      * override cannot conjure a local model that was never configured.
      */
     const before = (await llmProvider()).name;
-    if (before !== 'openai') {
+    if (!isVendorId(before)) {
+      setLocalOnly(true);
       addMessage('system', `Already on the local provider (${before}${activeModelId() ? ` · ${activeModelId()}` : ''}).`);
       return true;
     }
@@ -358,7 +362,7 @@ async function handleProviderChoice(want: string): Promise<boolean> {
     resetModelResolution(); // …and the model id with it, or the old provider's dialect survives the switch
     const after = (await llmProvider()).name;
     await refreshActiveModel();
-    if (after === 'openai') {
+    if (isVendorId(after)) {
       addMessage('system',
         'No local model is configured, so OpenAI is still what answers — clearing the choice cannot '
         + 'invent one.\nPoint ayin at a local model, then run /model local again:\n'
@@ -366,6 +370,7 @@ async function handleProviderChoice(want: string): Promise<boolean> {
         + '  /set llm-url http://host:9100       (an endpoint serving the HTTP contract)');
       return true;
     }
+    setLocalOnly(true);
     addMessage('system', `Now on the local provider (${after}${activeModelId() ? ` · ${activeModelId()}` : ''}).`);
     return true;
   }

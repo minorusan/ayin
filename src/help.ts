@@ -73,7 +73,7 @@ export const HELP: HelpEntry[] = [
   },
   {
     name: '/set-subagent-model', kind: 'command', section: 'Code',
-    short: 'What a SUBAGENT runs on — a separate choice from /model · /set-subagent-model openai gpt-5.5 · off',
+    short: 'What a SUBAGENT runs on — a separate choice from /model, ignored after /model local · /set-subagent-model openai gpt-5.5 · off',
     tip: 'Arbitrating and implementing are different jobs — keep the arbiter on your card, pay only for the children.',
   },
   {
@@ -206,7 +206,7 @@ export const HELP: HelpEntry[] = [
   // ── the model ──────────────────────────────────────────────────────────────────
   {
     name: '/model', kind: 'command', section: 'Model',
-    short: 'Who answers — local, or any configured endpoint (OpenAI · DeepSeek · OpenRouter), then WHICH model (popup) · /model <vendor> <id> pins one · /model gemma|qwen|glm|auto forces the tool-call dialect',
+    short: 'Who answers — local (nothing this session starts uses a paid endpoint), or any configured endpoint (OpenAI · DeepSeek · OpenRouter), then WHICH model (popup) · /model <vendor> <id> pins one · /model gemma|qwen|glm|auto forces the tool-call dialect',
     tip: 'Pick the OpenAI tier for THIS agent in /model — cheap for the loop, the flagship for the one hard task.',
   },
   { name: '/set', kind: 'command', section: 'Model', short: '/set <key> <value> — persist a setting (kebab-case: /set terminal-command …)' },

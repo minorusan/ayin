@@ -2457,7 +2457,10 @@ outage and the round loop ended the turn on the error, losing the phase. The Ope
 now throws `LlmCallError` marked `transient` for 408, 429, 5xx and a connection that never answered (not
 a user abort), and `turn.ts` wraps the round's model call in `withTransientRetry`: the SAME round asks
 again after 30 s, 1, 2 and 4 min, narrating each wait, then fails loud. 401, 402 and a bad request
-still fail at once.
+still fail at once, and so does OpenAI's 429 for an empty account (`isOutOfCredit`): waiting refills
+nothing. A headless run whose model call failed for good exits 1 and prints `ayin: model error — …`; the
+`subagent` tool gives the parent that reason and says not to send the task again. Before, the parent saw
+only "0 tool calls" and dispatched the same phase three times.
 
 #### Then a code review, for logic the commands cannot see (`plan/review.ts`)
 
@@ -3022,6 +3025,15 @@ caller acts on it and the first failure looks like an unrelated bug three tools 
 the format yields nothing: the caller asked for files.
 
 ## Subagents (`subagents.ts`) — the arbitration level
+
+### `/model local` covers everything the session starts (`llm/session-choice.ts`)
+
+A child is a separate process and read the stored `subagentProvider`, so a session told to stay local sent
+its phase to a hosted API. `/model local` now sets `AYIN_LOCAL_ONLY=1`, which every child inherits: a hosted
+vendor in `llmProvider`, `subagentProvider` or `backgroundProvider` counts as unset, the no-endpoint
+fallback to OpenAI is off, and plan mode does no API web research. Set it in the environment for the same
+effect from the first call. Choosing a vendor with `/model` lifts it. With no `subagentProvider` stored, a
+child runs on the vendor the session chose. `web_search` stays available: that is the model asking.
 
 A plan whose steps are *create file a*, *create file b*, *edit d in c* is written at the wrong altitude,
 and the agent following it spends its context remembering the plan instead of doing the work. Measured
@@ -4536,7 +4548,8 @@ the fragment as the whole and reasons confidently from it. So every bound is sta
   `grounded`/`citing`/`citation`/`research`, ayin runs a `web_search` BEFORE the base LLM call and
   **pre-prompts the result into the turn** (a `<research-grounding>` block in the system context), so
   the answer is grounded + cited, **scientific methods first, then practical/household**, tailored to
-  the user's stack. The search query is LLM-formulated from the prompt + the user's stack, read from
+  the user's stack. **Hosted sessions only**: on a local model nothing is searched before the model asks,
+  because the query is built from the request. The search query is LLM-formulated from the prompt + the user's stack, read from
   the **`SYSTEM_INFO`** env var. That ships **empty** — a stack is environment-specific, and the baked
   default that used to be here published one operator's hardware inventory to every install (public-repo
   rule, `CLAUDE.md` §4). Unset → the prompts interpolate `unspecified` and the answer is simply not

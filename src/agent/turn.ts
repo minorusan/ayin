@@ -338,6 +338,7 @@ async function runTurn(rawInput: string): Promise<void> {
       // which is when you most need it still on screen.
       showAlert('error', `LLM call failed — ${msg}`);
       log('ERROR', 'llm_error', { error: msg });
+      st.modelError = msg;
       return;
     }
 

@@ -27,6 +27,8 @@ export const conversationWindow: Message[] = [];
 export const queuedUserInputs: string[] = [];
 
 export const st = {
+  /** Why the last turn's model call failed for good, or ''. A headless run exits 1 on it. */
+  modelError: '',
   interrupted: false,
   immediateCancel: false,
   nudgeForQueuedMessage: false,

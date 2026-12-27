@@ -84,6 +84,7 @@ import { log } from '../log.js';
 import { ensureAyinDir } from '../ayin-dir.js';
 import { notePostmortemContext } from '../postmortem.js';
 import { getConfig, getPrompt } from '../prompts.js';
+import { localOnly } from '../llm/session-choice.js';
 import { prompts as promptsService, packagePath } from '../prompts-service.js';
 import { recentPrompts } from '../session-record.js';
 import { exploreExecute } from '../tools/explore/index.js';
@@ -448,7 +449,7 @@ async function triage(userInput: string): Promise<Triage> {
  */
 async function researchApis(apis: string[]): Promise<string> {
   const budget = getConfig('planApiSearches', 3);
-  if (apis.length === 0 || budget <= 0) return '';
+  if (apis.length === 0 || budget <= 0 || localOnly()) return '';
   const blocks: string[] = [];
   let spent = 0;
   for (const api of apis) {

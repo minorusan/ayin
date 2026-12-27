@@ -130,10 +130,16 @@ export async function openAiEmbed(texts: string[], embedModel: string): Promise<
  * 402 gets a line of its own because it is the one failure that looks like a bug and is not: the key
  * is valid, the endpoint is up, and the account simply has no money in it.
  */
+/** OpenAI answers an empty account with 429, the rate-limit status. Waiting does not refill it. */
+export function isOutOfCredit(err: { status?: number; code?: string | null; message?: string }): boolean {
+  return err.status === 429 && (err.code === 'insufficient_quota' || /no credits remaining|exceeded your current quota/i.test(err.message ?? ''));
+}
+
 /** A failure about the moment, not the request — see `llm/transient.ts`. A user abort is not one. */
 function isTransient(err: unknown): boolean {
   if (!(err instanceof OpenAI.APIError) || err instanceof OpenAI.APIUserAbortError) return false;
   const s = err.status;
+  if (isOutOfCredit(err)) return false;
   return s === undefined || s === 408 || s === 429 || s >= 500;
 }
 

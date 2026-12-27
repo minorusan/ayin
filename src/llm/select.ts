@@ -31,6 +31,7 @@ import { createResourceProvider, probeResourceSurface } from './providers/resour
 import { createOllamaProvider } from './providers/ollama.js';
 import { createOpenAiProvider } from './providers/openai.js';
 import { isVendorId } from './vendors.js';
+import { allowedHere, localOnly, noteSessionVendor } from './session-choice.js';
 import { ensureProviderRuntime } from '../tool-wiring.js';
 
 // Every provider is constructed here, so this is where their runtime must exist. Idempotent, and
@@ -46,7 +47,7 @@ let lastProbeAt = 0;
 let inFlight: Promise<LlmProvider> | null = null;
 
 function configured(): 'direct' | 'resource' | 'ollama' | 'openai' | string | null {
-  const raw = (process.env.AYIN_LLM_PROVIDER || getConfigString('llmProvider') || '').trim().toLowerCase();
+  const raw = allowedHere((process.env.AYIN_LLM_PROVIDER || getConfigString('llmProvider') || '').trim().toLowerCase());
   if (raw === 'direct') return 'direct';
   if (raw === 'resource') return 'resource';
   // Explicit only. Never chosen by probe in preference to a resource layer that exists: on a shared
@@ -93,7 +94,7 @@ async function resolve(): Promise<LlmProvider> {
    * booting, and quietly moving a session onto a billed provider because a local service was slow is a
    * charge the operator never agreed to. That case keeps the provisional `direct` behaviour below.
    */
-  if (!endpointConfigured()) {
+  if (!endpointConfigured() && !localOnly()) {
     provisional = false;
     log('INFO', 'llm_provider_selected', { provider: 'openai', via: 'no-endpoint-configured' });
     return createOpenAiProvider();
@@ -122,12 +123,14 @@ export function setProviderOverride(name: string | null): string {
   if (name === null) {
     override = null;
     overrideName = '';
+    noteSessionVendor('');
     return '';
   }
   // Any OpenAI-compatible vendor, not just OpenAI — `/model deepseek` is the same switch.
   if (!isVendorId(name)) return '';
   override = createOpenAiProvider(name);
   overrideName = name;
+  noteSessionVendor(name);
   return name;
 }
 

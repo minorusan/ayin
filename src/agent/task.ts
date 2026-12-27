@@ -7,6 +7,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { execSync } from 'node:child_process';
 import { llmCall } from '../llm.js';
+import { llmProvider } from '../llm/select.js';
+import { isVendorId } from '../llm/vendors.js';
 import { webSearch } from '../tools/web-search.js';
 import { getSummary } from '../summary.js';
 import { getGoal } from '../goal.js';
@@ -154,6 +156,8 @@ export function stackVar(): string {
 export async function runResearch(userInput: string): Promise<void> {
   st.researchContext = '';
   if (process.env.AYIN_RESEARCH === '0' || !RESEARCH_TRIGGER.test(userInput)) return;
+  // A local model is often chosen so the request stays on this machine; the query is made from it.
+  if (!isVendorId((await llmProvider()).name)) return;
   try {
     setAgentStatus('Researching (grounding)...');
     // 1) formulate ONE focused, scientific-leaning search query from the request + the user's stack.

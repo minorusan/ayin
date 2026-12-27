@@ -42,7 +42,8 @@ import { getSessionId } from './session-store.js';
 import { toggleQaSession, forceQaNextTurn } from './qa/index.js';
 import { toggleSkepticSession, forceSkepticNextTurn } from './qa/skeptic.js';
 import { togglePresenterSession, forcePresenterNextTurn } from './presenter/index.js';
-import { isSubagent } from './subagents.js';
+import { isSubagent, MODEL_ERROR_PREFIX } from './subagents.js';
+import { st } from './agent/state.js';
 import { runAgent, interruptAgent, enqueueAgentMessage, takeStrandedOperatorMessages, restoreConversation, recordSlashTurn, restoreSessionWindow, resumeInterruptedTurn } from './agent.js';
 import { setLeanTools, findToolBySlash, slashTools, loadTools } from './tools.js';
 import { startPromptServer, serverLanUrl, serverUrl } from './prompt-server.js';
@@ -2110,6 +2111,10 @@ async function runHeadless(): Promise<void> {
   // THE EXPECTED EXIT SEQUENCE. `runHeadless` exits the process itself, so marking it in the caller
   // after the await never ran — every clean headless run wrote a postmortem saying it had died.
   markCleanExit();
+  if (st.modelError) {
+    process.stderr.write(`${MODEL_ERROR_PREFIX}${st.modelError.replace(/\s+/g, ' ')}\n`);
+    process.exit(1);
+  }
   process.exit(0);
 }
 

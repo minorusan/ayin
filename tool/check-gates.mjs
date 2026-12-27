@@ -470,7 +470,7 @@ console.log('\npostmortem');
   // THE EXPECTED EXIT SEQUENCE is the ONLY thing that suppresses a note — see `postmortem.ts` on why
   // the definition is inverted. A clean headless run must leave nothing.
   const appSrc = readFileSync(join(REPO, 'src/app.ts'), 'utf-8');
-  ok(/markCleanExit\(\);\n  process\.exit\(0\);/.test(appSrc),
+  ok(/markCleanExit\(\);\n  if \(st\.modelError\) \{\n[^\n]*\n    process\.exit\(1\);\n  \}\n  process\.exit\(0\);/.test(appSrc),
     'headless marks the clean exit where it ACTUALLY exits — marking it in the caller never ran, and every clean run wrote a note');
   ok(/armPostmortem\(\)/.test(appSrc), 'and arms the handlers before the work starts');
 
@@ -780,7 +780,7 @@ console.log('\ndialogs survive the keystroke that opened them');
   const mp = readFileSync(join(DIST, '..', 'src', 'model-picker.ts'), 'utf-8');
   ok(/const active = \(await llmProvider\(\)\)\.name;/.test(mp),
     'the picker reads the RESOLVED provider, not the override flag');
-  ok(/const before = \(await llmProvider\(\)\)\.name;[\s\S]{0,200}before !== 'openai'/.test(mp),
+  ok(/const before = \(await llmProvider\(\)\)\.name;[\s\S]{0,200}!isVendorId\(before\)/.test(mp),
     "and `/model local` decides from the resolved provider too");
   ok(/resetProviderResolution\(\)/.test(mp),
     'clearing the override re-resolves, so the answer reflects config rather than the boot decision');
@@ -929,7 +929,7 @@ const selSrc = readFileSync(join(DIST, '..', 'src', 'llm', 'select.ts'), 'utf-8'
 // testable without a GPU), so "constructed exactly once" no longer holds. The safety property that
 // replaces it is narrower and is the one that actually protects the operator's money: a configured
 // endpoint that is merely UNREACHABLE — a backend mid-reboot — must never silently become a paid call.
-ok(/if \(!endpointConfigured\(\)\)[\s\S]{0,600}?createOpenAiProvider\(\)/.test(selSrc),
+ok(/if \(!endpointConfigured\(\) && !localOnly\(\)\)[\s\S]{0,600}?createOpenAiProvider\(\)/.test(selSrc),
   'the paid provider is reached by fallback ONLY when no endpoint is configured at all');
 ok(/provisional = !probe\.conclusive;[\s\S]{0,300}?return createDirectProvider\(\)/.test(selSrc),
   'an endpoint that is configured but unreachable still falls back to direct — a booting backend is not a bill');

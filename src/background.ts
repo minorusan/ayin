@@ -35,6 +35,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { log } from './log.js';
 import { getConfigString } from './prompts.js';
 import { providerCredential } from './llm/providers/runtime.js';
+import { allowedHere } from './llm/session-choice.js';
 import { NativeToolDialect } from './llm/dialects/native.js';
 import type { LlmProvider } from './llm/provider.js';
 import type { ModelDialect } from './llm/types.js';
@@ -75,7 +76,7 @@ export function inBackground(): boolean {
  * unblock yourself must not silently start spending money.
  */
 export function backgroundProviderName(): string {
-  return (getConfigString('backgroundProvider') ?? '').trim().toLowerCase();
+  return allowedHere((getConfigString('backgroundProvider') ?? '').trim().toLowerCase());
 }
 
 /** The model within that provider, or '' for the provider's own default. */
