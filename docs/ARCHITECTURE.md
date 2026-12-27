@@ -5184,6 +5184,11 @@ definition is a `.meta` file elsewhere in the project, and the hierarchy is not 
 by `m_Father`/`m_Children` fileIDs across documents in arbitrary order. So an agent that reads the text gets
 the numbers and not the wiring, which is the half a Unity bug usually lives in. A 16,000-line prefab becomes a tree in ~70 ms of parsing.
 
+**A reference of the wrong type is named** (`types.ts`). Unity loads it as null and says nothing, and in the file
+a Button and an Image are both `MonoBehaviour`. The field's type is read from the C# script and compared with the
+target, only when both are Unity's own types; its UI scripts are known by guid, since their package is on disk only
+where an editor unpacked it.
+
 **The parser (`yaml.ts`) exists to locate, not to model.** Every node carries its line span, because an edit
 must replace those bytes and leave the rest alone. Two shapes in Unity's dialect fail SILENTLY and both were
 bugs here first: a sequence's dashes sit at the PARENT key's indent (`m_Component:` then `- component:` in the

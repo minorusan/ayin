@@ -497,7 +497,8 @@ export async function setPrefabProperty(req: EditRequest): Promise<EditResult> {
 /** Where the project root is, for a file the caller only knows by path. */
 export function projectRootFor(abs: string): string {
   let dir = abs;
-  for (let i = 0; i < 10; i++) {
+  // To the top of the disk: a limit of ten levels lost the project for a deeply nested prefab.
+  for (;;) {
     const up = join(dir, '..');
     if (existsSync(join(dir, 'Assets')) && existsSync(join(dir, 'ProjectSettings'))) return dir;
     if (up === dir) break;

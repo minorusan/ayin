@@ -20,6 +20,7 @@
  * costs one more batched scan over the assets the first pass found. Two scans, whatever the prefab size.
  */
 
+import { UI_SCRIPTS } from './types.js';
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { PRUNE, parseGrepLine, runProbe } from '../tools/explore/search.js';
@@ -177,6 +178,8 @@ export async function resolveGuids(root: string, guids: Iterable<string>): Promi
   for (const guid of wanted) {
     const builtIn = BUILT_IN[guid];
     if (builtIn) out.set(guid, { guid, path: '', name: builtIn, dir: '', type: 'built-in' });
+    const ui = UI_SCRIPTS[guid];
+    if (ui) out.set(guid, { guid, path: '', name: `${ui}.cs`, dir: '', type: 'MonoScript' });
   }
 
   const paths = await metaPaths(root, wanted.filter((g) => !out.has(g)));

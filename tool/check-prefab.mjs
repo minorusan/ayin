@@ -325,6 +325,27 @@ const tooDeep = await inspect.execute({ path: PREFAB, at: `${rootName}/Widget/An
 ok(/component, so the address ends there/.test(tooDeep),
   'and an address that runs past a component says so', tooDeep.slice(0, 80));
 
+// A REFERENCE OF THE WRONG TYPE loads as null. Both targets are `MonoBehaviour` in the file.
+{
+  const T = await import(`file://${join(DIST, 'prefab', 'types.js')}`);
+  const POPUP = 'abababababababababababababababab';
+  write('Assets/Scripts/Popup.cs', 'public class Popup : MonoBehaviour {\n  [SerializeField] private Button _close;\n  [SerializeField] private Graphic _tint;\n  public MyThing other;\n}\n');
+  meta('Assets/Scripts/Popup.cs', POPUP);
+  const script = (id, guid, rest = '') => `--- !u!114 &${id}\nMonoBehaviour:\n  m_GameObject: {fileID: 1}\n  m_Script: {fileID: 11500000, guid: ${guid}, type: 3}\n${rest}`;
+  const popup = (close) => `%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!1 &1\nGameObject:\n  m_Component:\n  - component: {fileID: 2}\n  - component: {fileID: 3}\n  - component: {fileID: 4}\n  - component: {fileID: 5}\n  m_Name: X\n  m_IsActive: 1\n--- !u!224 &2\nRectTransform:\n  m_GameObject: {fileID: 1}\n  m_Children: []\n  m_Father: {fileID: 0}\n`
+    + script(3, 'fe87c0e1cc204ed48ad3b37840f39efc') + script(4, '4e29b1a8efbd4b44bb3f3716e73f07ff') + script(5, POPUP, `  _close: {fileID: ${close}}\n  _tint: {fileID: 3}\n  other: {fileID: 3}\n`);
+  write('Assets/Popup.prefab', popup(3));
+  const bad = await inspect.execute({ path: join(project, 'Assets', 'Popup.prefab') });
+  ok(/_close: → Image on X {2}— WRONG TYPE: the script declares Button/.test(bad), 'a Button field pointed at an Image is named as wrong', bad.split('\n').find((l) => /_close/.test(l)));
+  ok((bad.match(/WRONG TYPE/g) ?? []).length === 1 && !/unresolved/.test(bad), 'a base type fits, an unknown type is not judged, and UI scripts resolve without the package');
+  write('Assets/Popup.prefab', popup(4));
+  const deep = join('Assets', ...'abcdefghijkl'.split(''));
+  mkdirSync(join(project, deep), { recursive: true });
+  ok(projectRootFor(join(project, deep, 'P.prefab')) === project, 'the project is found from twelve folders down');
+  ok(/_close: → Button on X$/m.test(await inspect.execute({ path: join(project, 'Assets', 'Popup.prefab') })), 'and the right one says nothing');
+  ok(T.declaredType('  public UnityEngine.UI.Button closeButton;', 'closeButton') === 'Button', 'a qualified type name is read');
+}
+
 rmSync(project, { recursive: true, force: true });
 
 

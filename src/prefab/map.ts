@@ -21,6 +21,7 @@
  * the only place anything is dropped.
  */
 
+import { declaredType, wrongType } from './types.js';
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { at, collectRefs, entry, parseRef, parseUnityYaml, type YDocument, type YEntry, type YFile, type YValue } from './yaml.js';
@@ -86,6 +87,8 @@ export interface PropRef {
   asset?: AssetRef;
   /** An in-file reference: the object this fileID names, described. */
   local?: string;
+  /** Set when `local` is certainly not of the type the script declares for this field. */
+  wrong?: string;
   /** A GUID with no asset behind it — a deleted or unreachable target, which is worth saying out loud. */
   missing?: string;
 }
@@ -262,6 +265,14 @@ function componentOf(doc: YDocument, ctx: Ctx, byId: Map<string, YDocument>): Co
   for (const e of doc.body) {
     if (STRUCTURAL.has(e.key)) continue;
     properties[e.key] = toProp(e.value, ctx, byId);
+  }
+  // A project script's fields have a declared type; the file has only an id.
+  if (script?.path && existsSync(join(ctx.root, script.path))) {
+    const source = readFileSync(join(ctx.root, script.path), 'utf-8');
+    for (const [key, prop] of Object.entries(properties)) {
+      const local = prop.ref?.local;
+      if (local) prop.ref!.wrong = wrongType(declaredType(source, key), local.split(' ')[0]);
+    }
   }
   return {
     // A script's file name IS its class name in Unity, so this is the name that appears in the Inspector.

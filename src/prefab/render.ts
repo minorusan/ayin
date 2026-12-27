@@ -33,7 +33,7 @@ function refLine(prop: PropValue): string | null {
     return `${ref.asset.type} named ${ref.asset.name}${where}`;
   }
   if (ref.missing) return `MISSING — nothing in the project has guid ${ref.missing}`;
-  if (ref.local) return `→ ${ref.local}`;
+  if (ref.local) return `→ ${ref.local}${ref.wrong ? `  — ${ref.wrong}` : ''}`;
   return null;
 }
 
