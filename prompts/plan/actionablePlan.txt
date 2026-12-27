@@ -32,7 +32,7 @@ HOW WORK IN THIS PROJECT TYPE IS OBSERVED:
 
 Answer with one JSON object and nothing else:
 
-{"steps":[{"id":1,"title":"","files":["src/x.ts"],"action":"","verify":"","verifyCmd":"","dependsOn":[]}],"confirm":[""],"gaps":[""]}
+{"steps":[{"id":1,"title":"","files":["src/x.ts"],"action":"","verify":"","verifyCmd":"","dependsOn":[]}],"confirm":[""],"cannotRun":"","gaps":[""]}
 
 Every command runs in {{CWD}}; paths are relative to it.
 
@@ -43,15 +43,20 @@ action      what to do, concretely enough to execute: names, signatures, values,
             file must contain; never paste the file itself. A step carrying a whole heredoc makes this
             reply run past its length and come back truncated, and a truncated plan is no plan.
 verify      the command to run or the file to read that proves this step worked, and what it must show.
-verifyCmd   the same proof as ONE shell command that exits 0 when this step is done, and non-zero when
-            it is not — ayin runs it, so it must observe rather than change: no rm, no mv, no install,
-            no git that writes, no redirect into a file. "" when the proof is reading something rather
-            than running something.
+verifyCmd   the same proof as ONE shell command that COMPILES, RUNS or TESTS the work: exit 0 when done,
+            non-zero when not. It observes: no rm, no mv, no install, no git that writes, no redirect
+            into a file. Searching files for words, or testing that a file exists, is removed. "" when
+            nothing can be run.
 dependsOn   ids of steps that must land first. Lower ids only.
-confirm     REQUIRED. The build and test commands that prove THIS plan landed — analyzer, tests, build —
-            each one line, exit 0 when done. ayin runs them when the agent calls finish() and refuses the
-            finish until all pass. Only what this plan's own work makes pass.
+confirm     the build and test commands that prove THIS plan landed — analyzer, tests, build — each one
+            line, exit 0 when done, same rules as verifyCmd. ayin runs them when the agent calls finish()
+            and refuses the finish until all pass. Only what this plan's own work makes pass.
+cannotRun   "" normally. When this machine lacks what compiles or runs the work, what is missing and what
+            therefore stays unproven; confirm then holds only what can run here, or nothing.
 gaps        what is unknown or undecided, and which command or file settles it.
+
+When the work adds something to an existing system, find the most similar thing already there and give a
+step to EVERY place that registers, binds, creates or calls it. New code nothing calls is not done.
 
 NEVER state an API fact that is not in the research above, and never fill a gap from memory — an
 unverified assumption becomes a step that reads the source of truth.

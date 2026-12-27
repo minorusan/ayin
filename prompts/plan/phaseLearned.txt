@@ -1,0 +1,10 @@
+### What phase {{PHASE}} found and built
+This is newer than every finding above; where they disagree, it is right.
+
+ITS REPORT:
+{{REPORT}}
+
+DOCUMENTS IT WROTE:
+{{DOCS}}
+
+Plan on this. Every part it says such work needs in this project gets a step here, unless an earlier phase built it or a later one will.

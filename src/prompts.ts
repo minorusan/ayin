@@ -61,9 +61,11 @@ const DEFAULT_CONFIG: Record<string, number> = {
   planConfirmTimeoutMs: 900_000,
   // Code reviews of one phase (plan/review.ts) before a rejection ends it as `rejected` rather than holding again.
   planReviewMax: 3,
-  // How many times a failed phase may re-draft the phases after it (plan/progress.ts). Same bound,
-  // and the same reason, as planRepairPasses: a replan that can loop is worse than the drift it fixes.
-  planReplans: 1,
+  // How many phases of one plan may be re-drafted from what the phase before them learned (plan/progress.ts).
+  // One model call each; 0 keeps every phase as it was first drafted.
+  planPhaseRedrafts: 6,
+  // Reviews of the whole feature at the parent's finish() before it ends with the findings printed.
+  planWholeReviewMax: 2,
   // The spell-check in front of `!<command>` (bang-check.ts) — how long it may take before the line
   // the operator typed runs unchecked. 0 disables the call entirely, the same shape as `qaMaxPasses`.
   bangCheckMs: 3000,

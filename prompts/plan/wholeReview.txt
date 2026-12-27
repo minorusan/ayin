@@ -1,0 +1,28 @@
+You are reviewing a finished piece of work AS A WHOLE. Its parts were each reviewed alone; look for what falls between them. Read only; change nothing.
+
+THE REQUEST:
+{{REQUEST}}
+
+THE PLANS:
+{{PLANS}}
+
+FILES CHANGED:
+{{FILES}}
+
+WHAT THE AUTHOR WILL TELL THE USER:
+{{SUMMARY}}
+
+{{CHECKS}}
+
+Answer in this order, with file:line for each link:
+1. REACH. For each thing the request asks for, start at existing code that already runs and follow every call, registration and binding to the new code. A link you cannot find is a defect.
+2. SIBLING. Find the existing feature most like this one and search for every place that registers, binds, creates or calls it. Each place the new one lacks, and needs, is a defect.
+3. REAL USE. In the build users get, not debug or test: anything invented, mocked or left as a placeholder but shown as real is a defect.
+4. REPORT. A claim above that the code contradicts, or a missing part it does not mention, is a defect.
+A gap the report states openly is a defect only if the request asks for it and it could be done here.
+
+Each defect: file:line — what is missing or wrong — what the user would see.
+
+Report by calling finish(). Its summary holds the defects and MUST end with exactly one line, the last line:
+VERDICT: APPROVE   (no defect found)
+VERDICT: REJECT    (at least one defect above)

@@ -16,12 +16,11 @@
  *   2. VERIFICATION at the phase boundary — `verifySteps` over that phase's steps. The boundary is the
  *      only seam available: ayin's phases are worked by the MODEL calling `subagent`, so the return of
  *      that call is where a harness can insert a check that is not itself a request.
- *   3. THE REPLAN. A phase whose checks FAILED has invalidated the assumptions the phases after it
- *      were drafted from, so those are re-drafted with the failure as a finding, and their files are
- *      rewritten in place. Bounded by `planReplans`, because a replan that can loop is worse than the
- *      drift it corrects — the same bound, for the same reason, as `planRepairPasses`.
+ *   3. THE RE-DRAFT. A finished phase knows things the plan did not, so the NEXT one is drafted again
+ *      from its report and the documents it wrote, and its file is rewritten in place. See `redraftNext`.
+ *   4. THE LAST REVIEW — of the whole feature, before the parent's finish(). See `wholeReviewDue`.
  *
- * NOTHING HERE FAILS THE TURN. A verification that cannot run, a replan that will not draft, a phase
+ * NOTHING HERE FAILS THE TURN. A verification that cannot run, a re-draft that will not parse, a phase
  * file that cannot be rewritten: each is reported and the work continues. The gate this belongs to is
  * QA, and a planner that can fail a turn is a planner nobody leaves switched on.
  *
@@ -33,15 +32,16 @@
  * confirmed in between.
  */
 
-import { writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { log } from '../log.js';
 import { isSubagent, subagentsAllowed } from '../subagents.js';
 import { getConfig } from '../prompts.js';
 import { prompts as promptsService, packagePath } from '../prompts-service.js';
 import { buildActionablePlan, type ActionablePlanInput, type PlanPhase, type PlanStep } from './plan.js';
 import { renderVerification, verifySteps, type PhaseVerification } from './verify.js';
-import { readConfirmResult, readConfirmSpec, renderFailure, writeConfirmSpec, type ConfirmResult } from './confirm.js';
+import { changedSince, type WholeReviewInput } from './review.js';
+import { confirmSpecFor, readConfirmResult, readConfirmSpec, renderFailure, writeConfirmSpec, type ConfirmResult } from './confirm.js';
 
 const progressPrompts = promptsService.register('plan', packagePath('prompts', 'plan')).bundle;
 
@@ -75,7 +75,7 @@ export interface PhaseRuntime {
   verification: PhaseVerification | null;
   /** What the subagent's confirm commands answered, read from the result file ayin wrote. */
   confirm: ConfirmResult | null;
-  /** True once a replan rewrote this phase's file after an earlier phase failed its checks. */
+  /** True once this phase's file was re-drafted from what an earlier phase found and built. */
   replanned: boolean;
 }
 
@@ -87,7 +87,14 @@ interface ProgressState {
   input: ActionablePlanInput;
   /** Where the verification commands run. */
   cwd: string;
-  replansSpent: number;
+  redraftsSpent: number;
+  /** What each finished phase found and built, oldest first — the ground the next draft stands on. */
+  learned: string[];
+  /** When work on the approved plan began. */
+  startedAt: number;
+  wholeReviews: number;
+  /** The whole-feature review approved, or spent its rounds. */
+  wholeReviewClosed: boolean;
 }
 
 let state: ProgressState | null = null;
@@ -97,8 +104,8 @@ let state: ProgressState | null = null;
  * unapproved plan may still be revised, and progress against a document that is about to change is
  * noise.
  */
-export function beginPlanProgress(init: Omit<ProgressState, 'replansSpent'>): void {
-  state = { ...init, replansSpent: 0 };
+export function beginPlanProgress(init: Pick<ProgressState, 'planPath' | 'phases' | 'input' | 'cwd'>): void {
+  state = { ...init, redraftsSpent: 0, learned: [], startedAt: Date.now(), wholeReviews: 0, wholeReviewClosed: false };
   log('INFO', 'plan_progress_begin', { phases: String(init.phases.length), plan: init.planPath });
 }
 
@@ -121,14 +128,14 @@ function phaseByFile(file: string): PhaseRuntime | null {
 }
 
 /**
- * A phase was worked: check it, and if the checks failed, re-plan what is left.
+ * A phase was worked: check it, and when it is done, re-draft the next one from what it learned.
  *
  * Returns the text to append to the `subagent` tool result — the arbiter decides what to do next from
  * that result, so a check whose answer went only to a log would change nothing about the next round.
  * Returns '' when this call had nothing to do with a tracked phase, which is the ordinary case for a
  * subagent spawned outside plan mode.
  */
-export async function notePhaseWorked(planFile: string | undefined, dispatchedAt: number, signal?: AbortSignal): Promise<string> {
+export async function notePhaseWorked(planFile: string | undefined, dispatchedAt: number, signal?: AbortSignal, report = ''): Promise<string> {
   if (!state || !planFile) return '';
   const rt = phaseByFile(planFile);
   if (!rt) return '';
@@ -154,9 +161,19 @@ export async function notePhaseWorked(planFile: string | undefined, dispatchedAt
       return [
         `Phase ${rt.phase.id} is NOT done — ${why}`.trim(),
         redoPhase(rt),
-        await replanRemaining(rt),
       ].filter(Boolean).join('\n\n');
     }
+    // Its steps' checks were among the commands that just passed at the worker's door (`confirmSpecFor`).
+    rt.state = 'verified';
+    log('INFO', 'plan_phase_confirmed', { phase: String(rt.phase.id) });
+    const wrong = rt.confirm.runs.filter((r) => r.disputed).map((r) => `\`${r.cmd}\`: ${r.disputed}`);
+    const unrun = readConfirmSpec(rt.file)?.cannotRun;
+    return [
+      `Phase ${rt.phase.id} is done: ${rt.confirm.runs.length ? 'its commands and its code review passed' : 'its code review approved it'}.`,
+      unrun ? `NOT compiled or run: ${unrun} Say so when you report.` : '',
+      wrong.length ? `The review agreed that these checks were wrong:\n${wrong.join('\n')}` : '',
+      await redraftNext(rt, report, dispatchedAt),
+    ].filter(Boolean).join('\n\n');
   }
 
   const verification = await verifySteps(rt.steps, state.cwd, signal);
@@ -171,84 +188,120 @@ export async function notePhaseWorked(planFile: string | undefined, dispatchedAt
   const lines = [renderVerification(verification)];
   if (rt.state === 'failed') {
     lines.push(`Phase ${rt.phase.id} is NOT done: "${rt.phase.goal.trim()}" is not true yet.\n${redoPhase(rt)}`);
-    lines.push(await replanRemaining(rt));
   }
+  else lines.push(await redraftNext(rt, report, dispatchedAt));
   return lines.filter(Boolean).join('\n\n');
 }
 
+/** Documents a phase wrote, read back for the next one: research that stays in a file informs nobody. */
+const DOC = /\.(md|txt|rst|adoc)$/i;
+const DOC_CHARS = 10_000;
+const REPORT_CHARS = 6000;
+
+function docsWritten(cwd: string, since: number): string {
+  let left = DOC_CHARS;
+  const out: string[] = [];
+  for (const f of changedSince(cwd, since).filter((p) => DOC.test(p))) {
+    if (left <= 0) break;
+    const body = readFileSync(join(cwd, f), 'utf8').slice(0, left);
+    left -= body.length;
+    out.push(`--- ${f}\n${body.trim()}`);
+  }
+  return out.join('\n\n');
+}
+
 /**
- * Re-draft every phase after the one that failed, with the failure as a finding.
+ * RE-DRAFT THE NEXT PHASE FROM WHAT THIS ONE LEARNED — its steps, never its title or goal.
  *
- * WHY THE PHASES AND NOT THE BREAKDOWN. The stages of the job did not change — "it serves the data"
- * is still a stage whatever broke in "the project builds". What changed is the ground each later
- * stage was planned against, which is exactly what `findings` carries. Re-deciding the breakdown here
- * would also renumber phases the operator is watching and orphan the files already on disk.
+ * WHAT WAS WRONG. Every phase was drafted before any of them ran, and only a FAILED one changed what
+ * came after. Measured: phase 1 was research and did it well. It wrote down every part a feature of
+ * that kind needs in that project. Phase 2 had been drafted before that, missed three of them, and its
+ * worker built what the draft named.
+ *
+ * ONE PHASE, WHEN ITS TURN COMES. Re-drafting all later phases at a failure, as this used to, drafts
+ * them against ground that is still moving. The next phase only starts once this one passed, so this is
+ * the one moment where everything it will stand on is known. One model call per phase, bounded by
+ * `planPhaseRedrafts`. The breakdown is not re-decided: the operator approved it, and renumbering would
+ * orphan the files on disk. A draft that fails keeps the plan the phase had.
  */
-async function replanRemaining(failed: PhaseRuntime): Promise<string> {
-  if (!state) return '';
-  const budget = getConfig('planReplans', 1);
-  const later = state.phases.filter((p) => p.phase.id > failed.phase.id && p.steps.length > 0);
-  if (later.length === 0) return '';
-  if (state.replansSpent >= budget) {
-    log('INFO', 'plan_replan_skipped', { reason: 'budget spent', spent: String(state.replansSpent) });
-    return `The phases after this one were NOT re-planned — the replan budget (planReplans=${budget}) is spent. `
-      + 'Read them against what just failed before they are worked.';
-  }
-  state.replansSpent++;
+async function redraftNext(done: PhaseRuntime, report: string, since: number): Promise<string> {
+  if (!state || state.input.mode === 'investigate') return '';
+  const docs = docsWritten(state.cwd, since);
+  // The END of a report is its conclusion; a headless child prints its narration first.
+  state.learned.push(progressPrompts.get('phaseLearned', {
+    PHASE: `${done.phase.id} — ${done.phase.title}`,
+    REPORT: report.trim().slice(-REPORT_CHARS) || '(it reported nothing)',
+    DOCS: docs || '(none)',
+  }));
+  const next = state.phases.find((p) => p.phase.id > done.phase.id && p.state === 'pending' && p.steps.length > 0);
+  if (!next || state.redraftsSpent >= getConfig('planPhaseRedrafts', 6)) return '';
+  state.redraftsSpent++;
 
-  const finding = progressPrompts.get('replanFinding', {
-    PHASE: `${failed.phase.id} — ${failed.phase.title}`,
-    GOAL: failed.phase.goal.trim(),
-    FAILURES: failed.verification?.results
-      .filter((r) => r.state === 'failed')
-      .map((r) => `- step ${r.step} (${r.title}): \`${r.cmd}\` exited ${r.code}\n${r.output}`.trim())
-      .join('\n') ?? '',
-  });
-
-  const rewritten: number[] = [];
-  for (const rt of later) {
-    let drafted;
-    try {
-      drafted = await buildActionablePlan({
-        ...state.input,
-        phase: rt.phase,
-        findings: [...state.input.findings, finding],
-      });
-    } catch (err) {
-      log('WARN', 'plan_replan_failed', { phase: String(rt.phase.id), error: err instanceof Error ? err.message : String(err) });
-      continue;
-    }
-    // A phase that will not re-draft keeps the plan it had. Half a plan is still the plan the
-    // operator approved, and replacing it with nothing is the one outcome worse than a stale one.
-    if (!drafted) continue;
-    rt.steps = drafted.steps;
-    rt.replanned = true;
-    // A pass against the old spec proves nothing about the new one.
-    rt.confirm = null;
-    try {
-      writeFileSync(rt.file, [
-        `<!-- Phase ${rt.phase.id}: ${rt.phase.title} -->`,
-        `<!-- Index: ${state.planPath} -->`,
-        `<!-- RE-PLANNED after phase ${failed.phase.id} failed its checks. -->`,
-        '',
-        `# Phase ${rt.phase.id} — ${rt.phase.title}`,
-        '',
-        `**Done when:** ${rt.phase.goal.trim()}`,
-        '',
-        drafted.markdown.trim(),
-        '',
-      ].join('\n'));
-      writeConfirmSpec(rt.file, { cwd: state.cwd, commands: drafted.confirm, request: state.input.request });
-      rewritten.push(rt.phase.id);
-    } catch (err) {
-      log('WARN', 'plan_replan_write_failed', { file: rt.file, error: err instanceof Error ? err.message : String(err) });
-    }
+  let drafted;
+  try {
+    drafted = await buildActionablePlan({
+      ...state.input,
+      phase: next.phase,
+      findings: [...state.input.findings, ...state.learned, progressPrompts.get('phaseDraft', {
+        // THE OLD DRAFT CARRIES THIS PHASE'S OWN EXPLORATION, which is kept nowhere else.
+        DRAFT: readFileSync(next.file, 'utf8').trim(),
+      })],
+    });
+  } catch (err) {
+    log('WARN', 'plan_redraft_failed', { phase: String(next.phase.id), error: err instanceof Error ? err.message : String(err) });
+    return '';
   }
-  log('INFO', 'plan_replan', { after: String(failed.phase.id), rewritten: String(rewritten.length) });
-  if (rewritten.length === 0) return '';
-  return `RE-PLANNED: phase${rewritten.length === 1 ? '' : 's'} ${rewritten.join(', ')} ${rewritten.length === 1 ? 'was' : 'were'} `
-    + 'drafted before this failure and have been rewritten against it. Their plan files on disk are new — '
-    + 'the subagent you hand them to reads the file, so pass the same path and it gets the new version.';
+  if (!drafted) return '';
+  try {
+    writeFileSync(next.file, [
+      `<!-- Phase ${next.phase.id}: ${next.phase.title} -->`,
+      `<!-- Index: ${state.planPath} -->`,
+      `<!-- RE-DRAFTED after phase ${done.phase.id}, from what it found and built. -->`,
+      '',
+      `# Phase ${next.phase.id} — ${next.phase.title}`,
+      '',
+      `**Done when:** ${next.phase.goal.trim()}`,
+      '',
+      drafted.markdown.trim(),
+      '',
+    ].join('\n'));
+    writeConfirmSpec(next.file, confirmSpecFor(drafted, state.cwd, state.input.request));
+  } catch (err) {
+    log('WARN', 'plan_redraft_write_failed', { file: next.file, error: err instanceof Error ? err.message : String(err) });
+    return '';
+  }
+  next.steps = drafted.steps;
+  next.replanned = true;
+  log('INFO', 'plan_redraft', { after: String(done.phase.id), phase: String(next.phase.id), steps: String(drafted.steps.length) });
+  return `Phase ${next.phase.id} was re-drafted from what phase ${done.phase.id} found and built. Its file is the same path: `
+    + `${next.file}`;
+}
+
+/**
+ * What the review of the whole feature needs, or null when none is due: no plan, a question, a phase
+ * still open, or a review that already approved this work or spent its rounds. See `reviewWhole`.
+ */
+export function wholeReviewDue(summary: string): WholeReviewInput | null {
+  if (!state || state.phases.length === 0 || state.wholeReviewClosed) return null;
+  if (state.input.mode === 'investigate' || unconfirmedPhases().length > 0) return null;
+  return {
+    request: state.input.request,
+    cwd: state.cwd,
+    planPath: state.planPath,
+    phaseFiles: state.phases.map((p) => p.file).filter((f) => f !== state!.planPath),
+    startedAt: state.startedAt,
+    summary,
+    unrun: state.phases.map((p) => readConfirmSpec(p.file)?.cannotRun ?? '').filter(Boolean),
+  };
+}
+
+/** Count one whole-feature review. Returns how many may still follow; 0 closes the door. */
+export function noteWholeReview(approved: boolean): number {
+  if (!state) return 0;
+  state.wholeReviews++;
+  const left = approved ? 0 : Math.max(0, getConfig('planWholeReviewMax', 2) - state.wholeReviews);
+  state.wholeReviewClosed = left === 0;
+  return left;
 }
 
 /**
@@ -267,7 +320,7 @@ export async function finishPlanProgress(signal?: AbortSignal): Promise<string> 
   // THE ARBITER MAY NEVER HAVE USED `subagent`. `planContext.txt` tells it to work the phases itself
   // when the tool is not among its own, and a turn that took that path would otherwise end with every
   // check unrun — the exact hole this module exists to close, left open by its own primary seam.
-  const unchecked = state.phases.filter((p) => p.verification === null && p.steps.length > 0);
+  const unchecked = state.phases.filter((p) => p.verification === null && p.confirm?.state !== 'passed' && p.steps.length > 0);
   if (unchecked.length === 0) return '';
   const lines: string[] = [];
   for (const rt of unchecked) {
@@ -299,7 +352,7 @@ export function planProgressBlock(): string {
     const checks = v && v.results.length
       ? ` — checks: ${v.passed} passed, ${v.failed} failed, ${v.unverified} unverified`
       : '';
-    return `${glyph[p.state]} phase ${p.phase.id} ${p.phase.title} — ${p.state}${checks}${p.replanned ? ' (re-planned)' : ''}`;
+    return `${glyph[p.state]} phase ${p.phase.id} ${p.phase.title} — ${p.state}${checks}${p.replanned ? ' (re-drafted)' : ''}`;
   });
   const next = state.phases.find((p) => p.state === 'pending' || p.state === 'failed' || p.state === 'stuck');
   return progressPrompts.get('progressContext', {

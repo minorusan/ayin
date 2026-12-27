@@ -66,7 +66,7 @@
  * make. `plan/approval.ts` owns that, including the pending record that survives a power cut. Headless
  * approves itself — there is nobody to ask. Once approved, the scaffold runs, the plan goes into the
  * turn's context, and `plan/progress.ts` tracks it: each phase's `verifyCmd`s are RUN at the phase
- * boundary, and a phase that fails its checks re-plans the phases after it.
+ * boundary, and a finished phase re-drafts the next one from what it learned.
  *
  * `AYIN_PLAN=0` is an absolute operator kill switch — it beats the session toggle AND `/planthis`.
  * `planMinChars: 0` (from `prompts.json`) disables just the size door once the session toggle is on.
@@ -107,7 +107,7 @@ import {
   type PendingPhase, type PendingPlan,
 } from './approval.js';
 import { beginPlanProgress, endPlanProgress, planProgressActive, type PhaseRuntime } from './progress.js';
-import { writeConfirmSpec } from './confirm.js';
+import { confirmSpecFor, writeConfirmSpec } from './confirm.js';
 import type { PlanExecutor } from '../executors/types.js';
 import { rulesMessages } from '../rules.js';
 
@@ -578,13 +578,14 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
           phase: p.phase, steps: p.steps, file: p.file,
           state: 'pending', verification: null, confirm: null, replanned: false,
         })),
-        // RESTORED PLANS REPLAN WITH LESS. `findings` and the API research are the expensive half of
-        // the gate and are not carried across the approval boundary; grounding and the survey are
-        // deterministic and are recomputed here. A replan after a failed phase is therefore grounded
-        // in the project but not in the original exploration, which is stated rather than hidden.
+        // A PLAN APPROVED LATER RE-DRAFTS WITH LESS. `findings` and the API research are the expensive
+        // half of the gate and are not carried across the approval boundary; grounding and the survey
+        // are deterministic and are recomputed here. What the exploration established for a phase still
+        // reaches its re-draft through the phase's own first draft (`redraftNext`).
         input: {
           request: pending.request, goal: pending.goal, features: [], apiResearch: '',
           findings: [], grounding: executor.grounding(ctx, pending.request), ctx, executor,
+          mode: pending.mode,
         },
       });
     }
@@ -1011,7 +1012,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
           p.plan.markdown.trim(),
           '',
         ].join('\n'));
-        writeConfirmSpec(file, { cwd: projectRoot, commands: p.plan.confirm, request: userInput });
+        writeConfirmSpec(file, confirmSpecFor(p.plan, projectRoot, userInput, mode));
         phaseFiles.push(file);
       }
       planBody = renderPhaseIndex(phased.phases, phaseFiles, phased.unresolved);
@@ -1051,7 +1052,7 @@ export async function runPlan(userInput: string, goal: string): Promise<PlanResu
     }
     writeFileSync(path, `${header}${planBody.trim()}\n`);
     // A FLAT PLAN IS ONE PHASE whose file is the index itself — it confirms the same way.
-    if (actionable) writeConfirmSpec(path, { cwd: projectRoot, commands: actionable.confirm, request: userInput });
+    if (actionable) writeConfirmSpec(path, confirmSpecFor(actionable, projectRoot, userInput, mode));
 
     // A run killed mid-plan should say WHICH plan it was working, not only that there was one.
     notePostmortemContext({ plan: path });

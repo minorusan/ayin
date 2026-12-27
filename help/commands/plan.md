@@ -18,9 +18,12 @@ not `go` or `cancel` is read as a change, so `go and also rename the module` rev
 something too short to be a change ("yep", "k") is asked about instead, and the plan keeps waiting. Headless (`-p`) approves itself; `planApproval: 0` under `config` in `~/.ayin-cli/prompts.json` turns
 the gate off in the TUI.
 
-Once it runs, each phase is checked: a step can carry a shell command that must exit 0, ayin runs it
-when the phase finishes, and a phase whose checks fail re-plans the phases after it rather than letting
-the run drift on a broken assumption.
+Once it runs, ayin checks each phase itself. It runs the plan's build and test commands; searching files
+for words does not count, and where nothing can be compiled or run the plan says so. Then a read-only
+reviewer looks for logic errors. A finished phase re-drafts the next one from what it found, so the steps
+in a phase's file can differ from the ones you approved; its goal does not. At the end one more reviewer
+checks the whole feature, starting with whether a user can reach it. What it still finds after two rounds
+is printed under the answer as "Still open".
 
 ## Examples
 

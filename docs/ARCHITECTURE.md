@@ -2367,7 +2367,7 @@ restores the old behaviour in the TUI.
 **It survives the power cut.** The pending record is written before the question is asked, so a machine
 that dies between the plan and the answer comes back with the plan still offered. What cannot be
 serialized is recomputed on approval: `detectProject` + `planExecutorFor` are a regex and a directory
-read. The exploration findings and the API research are **not** carried across — a replan after a
+read. The exploration findings and the API research are **not** carried across — a re-draft after a
 restored approval is grounded in the project but not in the original exploration.
 
 #### Planning is read-only, so the scaffold moved (`ScaffoldOpts.dryRun`)
@@ -2423,10 +2423,23 @@ handoff saying analyze was clean, the tests passed and the APK built. None of th
 phases 2–5 had never been dispatched. Separately, all 19 of phase 1's `verifyCmd`s were written as
 `cd app && …` / `test -f app/lib/…` while running inside `app/` — every one failed on the path.
 
-- **The planner owes `confirm`** — the build and test commands that prove the phase, REQUIRED for a build
-  plan. `validateConfirm` refuses an empty list, a refused command, a `cd` into a directory that neither
-  exists nor holds a file the plan creates, and a path prefixed with the project's own directory name —
-  on `confirm` and on every step's `verifyCmd`. Written beside the phase file as `<phase>.confirm.json`.
+- **The planner owes `confirm`** — the build and test commands that prove the phase. `validateConfirm`
+  refuses a build plan that has neither commands nor a reason (`cannotRun`), a refused command, a `cd`
+  into a directory that neither exists nor holds a file the plan creates, and a path prefixed with the
+  project's own directory name — on `confirm` and on every step's `verifyCmd`. `confirmSpecFor` joins the
+  steps' checks and `confirm` into ONE list, written beside the phase file as `<phase>.confirm.json`.
+- **Looking for words proves nothing** (`plan/checks.ts`). Measured on a feature planned in four phases:
+  30 of its 38 checks were `grep -q 'class X' file` or `test -f file`. The plan named the class, the
+  worker wrote it, the check found it; every phase passed and no user could open the result. Two patterns
+  were escaped so that they could never match, and the worker added comments and commits to satisfy them.
+  `provingPart` drops such parts by program. A command that runs anything is left as written; of a
+  text-only one what stays is what it observes: an absence (`! grep …`) or the state of git.
+- **Where nothing can be compiled or run, the plan says why** in `cannotRun`. The phase is then held by
+  its code review alone, which is told to read for compile errors (`reviewUnrun.txt`), and the parent is
+  told to report it as not run.
+- **A check can be wrong.** The plan is written before the code. `finish(wrong_check=…)` disputes the
+  command that just failed: it still runs, no longer holds the phase, and the code review gets it with its
+  output and the reason (`reviewDisputed.txt`). A rejection clears every dispute.
 - **The subagent cannot finish until they pass.** It is started with `AYIN_PHASE_FILE`; at its `finish()`
   ayin runs the commands (`planConfirmTimeoutMs`, 15 min each, stop at the first failure), writes
   `<phase>.result.json`, and holds the finish with the failing output (`confirmFailed.txt`) every time
@@ -2434,8 +2447,9 @@ phases 2–5 had never been dispatched. Separately, all 19 of phase 1's `verifyC
   stale pass on record. **`finish(stuck=…)` is the way out**: honoured at once, skipping every other door,
   recorded as `stuck` with the reason and the last runs.
 - **The parent counts a phase done only when that result says `passed`** and is newer than the dispatch.
-  `notePhaseWorked` reports a stuck or failed phase and triggers the replan below; step checks run only
-  after a pass. `finish.ts` holds the parent's `finish()` while `unconfirmedPhases()` is non-empty
+  `notePhaseWorked` reports a stuck or failed phase, and re-drafts the next one after a pass (below).
+  The steps' checks used to run here, after the worker had left: measured, a phase whose commands and
+  review had passed was sent back over a check only the parent could see. `finish.ts` holds the parent's `finish()` while `unconfirmedPhases()` is non-empty
   (`planHold.txt`, naming each phase's state) EVERY time — measured: a hold that gave way on the second
   `finish()` let a replanned parent end with all six phases undispatched. The ways out are a confirmed
   plan, the round budget, or the parent's own `finish(stuck=…)`, which ends the turn as stuck (`plan_stuck`). A phase with no spec (an
@@ -2478,6 +2492,20 @@ with the findings (`reviewRejected.txt`); after `planReviewMax` (3) the phase en
 done, findings in the result — and the parent decides. A read-only agent skips the action hold and the
 no-edit account: both demand a change it may not make.
 
+#### And one review of the whole feature (`reviewWhole`)
+
+A phase review is told to leave alone what belongs to another phase, so what falls between phases was
+nobody's to report. Measured: 16 phase reviews over one feature, several rounds of them about reopening its
+popup, and none said that the popup could not be opened at all, because the registration every sibling
+feature has was missing. So when every phase is confirmed, the PARENT's `finish()` starts one more read-only
+reviewer (`wholeReview.txt`) with the request, the plans, everything changed since work began and the
+parent's own summary. It checks in order: can each thing be reached from code that already runs; does it
+have every registration its closest sibling has; is anything invented or mocked shown to real users; does
+the report claim what the code contradicts. A rejection holds the finish with the findings
+(`wholeRejected.txt`); after `planWholeReviewMax` (2) the turn ends with them printed under the answer as
+"Still open". Not for an investigation. A reviewer never plans, whatever `AYIN_PLAN` says.
+`check:planflow` drives all of this through the real loop with a scripted model.
+
 #### While a phase is open, the parent does not edit (`agent/admit.ts` `planEditRefusal`)
 
 The parent's `write_file` and `str_replace` are refused while any phase is unconfirmed
@@ -2500,16 +2528,17 @@ phase 2's worker ran out of turns with 5 compile errors, the parent tried `str_r
 was refused three times, was declared lost, restarted twice and ended with the errors still on disk.
 `check:plan` holds both cases.
 
-#### A failed phase re-plans the phases after it
+#### A finished phase re-drafts the next one (`redraftNext`)
 
-Plan-then-execute with no back-edge: `planContext.txt` said "if a step turns out to be wrong, say which
-one and why, then adapt", delegating adaptation to prose that nothing reads, verifies or writes down.
-Now a phase whose checks FAIL re-drafts every later phase with the failure carried as a finding
-(`replanFinding.txt`) and rewrites their files in place — the subagent reads the file, so the same path
-hands over the new version. Bounded by `planReplans` (1), the same bound and the same reason as
-`planRepairPasses`. The **breakdown** is not re-decided: the stages of the job did not change, only the
-ground the later ones were planned against, and renumbering phases mid-run would orphan the files on
-disk and the operator watching them.
+Every phase was drafted before any of them ran, and only a FAILED one changed what came after. Measured:
+phase 1 was research, and wrote down every part such a feature needs in that project; phase 2, drafted
+before that, missed three of them, and its worker built what the draft named. Now a phase that passed re-drafts the
+NEXT one from its report and the documents it wrote (`phaseLearned.txt`), together with that phase's first
+draft (`phaseDraft.txt`), which holds the exploration done for it. The file is rewritten in place — the
+subagent reads the file, so the same path hands over the new version. One model call per phase, at most
+`planPhaseRedrafts` (6); 0 turns it off. This replaces the re-plan of all later phases at a failure: the
+next phase starts only after a pass, and that is when everything it stands on is known. The **breakdown**
+is not re-decided: the operator approved it, and renumbering phases mid-run would orphan the files on disk.
 
 #### Research at the same altitude as the plan (`planPhaseExploreCalls`)
 

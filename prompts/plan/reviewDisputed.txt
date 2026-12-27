@@ -1,0 +1,4 @@
+THE AUTHOR SAYS THIS CHECK IS WRONG: `{{CMD}}`
+Its output: {{OUTPUT}}
+Their reason: {{WHY}}
+Decide it. If correct work could pass this check, that is a defect: REJECT.

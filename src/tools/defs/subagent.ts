@@ -106,12 +106,12 @@ export const tool: Tool = {
      *
      * ayin's phases are worked by the MODEL calling this tool, so there is no harness loop around
      * them to hang a check on — the return of this call is where a phase ends. `notePhaseWorked`
-     * runs that phase's own `verifyCmd`s and, if they fail, re-plans the phases after it; the result
+     * reads what ayin recorded at the child's finish() and, when it passed, re-drafts the next phase; the result
      * is appended HERE rather than only logged, because this string is what the arbiter reads before
      * deciding what to do next. Empty for any subagent that was not handed a tracked phase, which is
      * every subagent spawned outside plan mode.
      */
-    const checked = await notePhaseWorked(result.plan, dispatchedAt, ctx?.signal);
+    const checked = await notePhaseWorked(result.plan, dispatchedAt, ctx?.signal, result.report);
     return `${head}\n\n${result.report || '(it said nothing)'}${warn}${checked ? `\n\n${checked}` : ''}`;
   },
 };

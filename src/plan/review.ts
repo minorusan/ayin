@@ -17,7 +17,7 @@ import { join, relative } from 'node:path';
 import { log } from '../log.js';
 import { prompts as promptsService, packagePath } from '../prompts-service.js';
 import { runSubagent } from '../subagents.js';
-import type { ConfirmSpec } from './confirm.js';
+import type { ConfirmResult, ConfirmSpec } from './confirm.js';
 
 const reviewPrompts = promptsService.register('plan', packagePath('prompts', 'plan')).bundle;
 
@@ -60,24 +60,77 @@ export function parseReview(report: string): PhaseReview {
   };
 }
 
-export async function reviewPhase(phaseFile: string, spec: ConfirmSpec, sinceMs: number, signal?: AbortSignal): Promise<PhaseReview> {
+const fileList = (files: string[], none: string): string => (files.length ? files.map((f) => `- ${f}`).join('\n') : none);
+
+/** What running proved, what it could not, and what the reviewer therefore has to decide by reading. */
+function checksBlock(spec: ConfirmSpec, result: ConfirmResult): string {
+  const out: string[] = [];
+  const passed = result.runs.filter((r) => r.code === 0).map((r) => `- \`${r.cmd}\``);
+  if (passed.length) out.push(`COMMANDS THAT PASSED:\n${passed.join('\n')}`);
+  if (spec.cannotRun) out.push(reviewPrompts.get('reviewUnrun', { WHY: spec.cannotRun }));
+  for (const r of result.runs) {
+    if (r.disputed) out.push(reviewPrompts.get('reviewDisputed', { CMD: r.cmd, OUTPUT: r.output || '(none)', WHY: r.disputed }));
+  }
+  return out.join('\n\n') || '(no command was run)';
+}
+
+export async function reviewPhase(phaseFile: string, spec: ConfirmSpec, result: ConfirmResult, sinceMs: number, signal?: AbortSignal): Promise<PhaseReview> {
   const files = changedSince(spec.cwd, sinceMs);
   const task = reviewPrompts.get('phaseReview', {
     REQUEST: (spec.request ?? '(not recorded)').slice(0, 12000),
     PHASE_FILE: phaseFile,
-    FILES: files.length ? files.map((f) => `- ${f}`).join('\n') : '(no file changed since the phase started)',
+    FILES: fileList(files, '(no file changed since the phase started)'),
+    CHECKS: checksBlock(spec, result),
   });
   log('INFO', 'phase_review_start', { phase: phaseFile, files: String(files.length) });
+  return askReviewer(task, spec.cwd, phaseFile, signal);
+}
+
+/** One read-only reviewer and its verdict. */
+async function askReviewer(task: string, cwd: string, phaseFile: string, signal?: AbortSignal): Promise<PhaseReview> {
   // A REVIEW WITHOUT A VERDICT IS ASKED ONCE MORE. Measured on a free model: the findings were right
   // and the VERDICT line was left off one review in two — counted as a rejection, a correct phase
   // would be bounced for a formatting slip. A second miss stands as a rejection.
   let review: PhaseReview = { verdict: 'reject', findings: '' };
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const r = await runSubagent(task, { cwd: spec.cwd, readonly: true, signal });
+    const r = await runSubagent(task, { cwd, readonly: true, signal });
     review = parseReview(r.report);
     const missing = !/VERDICT:\s*(APPROVE|REJECT)\b/i.test(r.report);
     log('INFO', 'phase_review', { phase: phaseFile, verdict: missing ? 'none' : review.verdict, attempt: String(attempt), toolCalls: String(r.toolCalls), ms: String(r.ms) });
     if (!missing || signal?.aborted) break;
   }
   return review;
+}
+
+export interface WholeReviewInput {
+  request: string;
+  cwd: string;
+  planPath: string;
+  phaseFiles: string[];
+  /** When work on the plan began: what changed since then is what is reviewed. */
+  startedAt: number;
+  /** What the author is about to tell the operator. */
+  summary: string;
+  /** Per phase, why its work was never compiled or run. */
+  unrun: string[];
+}
+
+/**
+ * THE WHOLE FEATURE, ONCE, BEFORE THE PARENT'S finish(). Every phase review is told to leave alone what
+ * belongs to another phase, so what falls BETWEEN phases was nobody's to report. Measured: 16 phase
+ * reviews over one feature, several rounds of them about reopening its popup, and none said that the
+ * popup could not be opened at all: the presenter and the factory binding every sibling feature has were
+ * missing. So this one starts from the user's side: can the new thing be reached.
+ */
+export async function reviewWhole(input: WholeReviewInput, signal?: AbortSignal): Promise<PhaseReview> {
+  const files = changedSince(input.cwd, input.startedAt);
+  const task = reviewPrompts.get('wholeReview', {
+    REQUEST: input.request.slice(0, 12000),
+    PLANS: fileList([input.planPath, ...input.phaseFiles], '(none)'),
+    FILES: fileList(files, '(no file changed)'),
+    SUMMARY: input.summary.slice(0, 6000),
+    CHECKS: input.unrun.length ? reviewPrompts.get('reviewUnrun', { WHY: [...new Set(input.unrun)].join(' ') }) : '',
+  });
+  log('INFO', 'whole_review_start', { plan: input.planPath, files: String(files.length) });
+  return askReviewer(task, input.cwd, input.planPath, signal);
 }

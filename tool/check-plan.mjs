@@ -716,6 +716,31 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
 
   ok(/confirm is empty/.test(validateConfirm([], steps, root).join(' ')), 'a build plan with no confirm commands is refused');
   ok(validateConfirm([], steps, root, 'investigate').length === 0, '  → an investigation owes none');
+  ok(validateConfirm([], steps, root, 'build', 'no compiler on this machine').length === 0, '  → and so does a build that says why nothing can run here');
+  {
+    const { provingPart } = await import(`file://${join(DIST, 'plan', 'checks.js')}`);
+    const { dropWordChecks } = await import(`file://${join(DIST, 'plan', 'plan.js')}`);
+    const gone = [
+      "grep -q 'class Card' src/Card.cs",
+      "grep -q 'class Card' a.cs && grep -q '\\[Tag\\]' a.cs && test -f b.cs",
+      'git log -1 --oneline | grep -qi card && test -s README.md',
+      "test -f out.xml && grep -q 'Card' out.xml || grep -q 'unverified' README.md",
+      '[ $(grep -c "a && b" x.md) -ge 3 ]', 'cd src && ls',
+    ];
+    ok(gone.every((c) => provingPart(c) === ''), 'finding a word or a file proves nothing', gone.filter((c) => provingPart(c)).join(' | '));
+    const kept = [
+      'npm test', 'npm run build && test -f dist/a.js', "flutter analyze | grep -q 'No issues'", "! grep -rn 'oldName' src",
+      'git diff --quiet -- SPEC.md', 'test -z "$(git status --porcelain)"', 'node -e "process.exit(0)"', 'cd app && make', '(cd a && make)',
+    ];
+    ok(kept.every((c) => provingPart(c) === c), '  → running something, an absence and the state of git do', kept.filter((c) => provingPart(c) !== c).join(' | '));
+    ok(provingPart("grep -q 'new' a.ts && ! grep -q 'old' a.ts") === "! grep -q 'old' a.ts", '  → and a mix keeps only what observes');
+    const d = dropWordChecks([step({ verifyCmd: 'test -f a.ts' })], ['grep -q x y', 'npm test']);
+    ok(d.steps[0].verifyCmd === '' && d.confirm.join() === 'npm test' && d.dropped === 2, 'both kinds of check go through it', JSON.stringify(d));
+    const spec = confirmMod.confirmSpecFor({ steps: [step({ verifyCmd: 'npm run build' }), step({ id: 2, verifyCmd: 'rm -rf x' })], confirm: ['npm run build', 'npm test'], cannotRun: '' }, root, 'r');
+    ok(spec.commands.join() === 'npm run build,npm test' && !spec.cannotRun, "a phase's checks are one list, each once, none that changes anything", JSON.stringify(spec));
+    ok(/named no command/.test(confirmMod.confirmSpecFor({ steps: [], confirm: [], cannotRun: '' }, root, 'r').cannotRun), '  → a build with nothing to run is still gated, by the review');
+    ok(confirmMod.confirmSpecFor({ steps: [], confirm: [], cannotRun: 'x' }, root, 'r', 'investigate').cannotRun === undefined, '  → a question is not');
+  }
   // The measured bug: commands written as if run from the parent of the project they already run in.
   ok(/changes into app/.test(validateConfirm(['cd app && flutter test'], steps, root).join(' ')),
     '`cd app && …` inside the project, where app/ does not exist and no step creates it, is refused');
@@ -747,6 +772,18 @@ console.log('\n— a QUESTION is planned as a question, not converted into an im
     'stuck is recorded with its reason and the last runs');
   confirmMod.writeConfirmSpec(phase, { cwd: root, commands: ['test -d lib'] });
   ok((await confirmMod.runConfirm(phase, confirmMod.readConfirmSpec(phase))).state === 'passed', 'all exit 0 → passed');
+  {
+    const f = join(root, 'plan-3-z.md');
+    confirmMod.writeConfirmSpec(f, { cwd: root, commands: ['exit 3', 'exit 4'] });
+    const go = (why) => confirmMod.runConfirm(f, confirmMod.readConfirmSpec(f), undefined, why);
+    ok((await go('it is wrong')).state === 'failed', 'a check can only be disputed after it failed');
+    const once = await go('it is wrong');
+    ok(once.state === 'failed' && once.runs[0].disputed === 'it is wrong' && !once.runs[1].disputed, '  → one reason answers one command, not the next one');
+    const both = await go('so is this');
+    ok(both.state === 'passed' && both.runs.every((r) => r.disputed), '  → earlier disputes stand, and then the review decides', JSON.stringify(both.runs));
+    confirmMod.writeResult(f, { ...both, state: 'rejected' });
+    ok((await go('')).state === 'failed', '  → a rejected review clears them');
+  }
   {
     const gone = join(root, 'plan-2-y.md');
     confirmMod.writeConfirmSpec(gone, { cwd: join(root, 'nope'), commands: ['true'] });

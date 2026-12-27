@@ -61,6 +61,13 @@ export const tool: Tool = {
         + 'or plan phases you cannot get confirmed: what blocks you. Ends your task as stuck instead of done.',
       required: false,
     },
+    {
+      name: 'wrong_check',
+      type: 'string',
+      description: 'Only for a plan phase held by a failing command that is itself wrong, so correct work '
+        + 'cannot pass it: why. The code review decides. Never change the work just to satisfy such a check.',
+      required: false,
+    },
   ],
   async execute(params) {
     const trace = toolCallTrace();

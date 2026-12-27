@@ -1,0 +1,3 @@
+Not finished: every phase passed, but a review of the whole feature REJECTED it:
+{{FINDINGS}}
+Fix each real defect, yourself or with subagent, commit if the request asked for commits, and correct your report. Then call finish() again ({{LEFT}} review(s) left; after that the open findings are shown to the user). If a finding is wrong, say why in your summary.

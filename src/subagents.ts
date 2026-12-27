@@ -517,8 +517,9 @@ async function spawnSubagent(task: string, opts: SubagentOpts = {}): Promise<Sub
          *
          * So: only suppress planning when the child was HANDED a plan. Then it already has one, and
          * re-planning would spend the whole gate again to rediscover the phase it was given.
+         * And never for a reviewer: it reads and rules. Under AYIN_PLAN=1 it planned its own review.
          */
-        ...(opts.plan ? { AYIN_PLAN: '0' } : {}),
+        ...(opts.plan || opts.readonly ? { AYIN_PLAN: '0' } : {}),
         // The phase this child works: its finish() runs that phase's confirm commands (plan/confirm.ts).
         // Always set, so a child of a phase worker (its reviewer) does not inherit the worker's phase.
         AYIN_PHASE_FILE: planFile ? resolvePath(planFile) : '',

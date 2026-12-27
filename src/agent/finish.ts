@@ -13,9 +13,9 @@ import { st } from './state.js';
 import { reportPath, writeHandoff } from './endings.js';
 import { treeDiff, treeChangedFiles, ayinWrote } from './tree.js';
 import { getPrompt } from '../prompts.js';
-import { unconfirmedPhases } from '../plan/progress.js';
+import { noteWholeReview, unconfirmedPhases, wholeReviewDue } from '../plan/progress.js';
 import { readConfirmSpec, recordStuck, renderFailure, runConfirm, writeResult } from '../plan/confirm.js';
-import { reviewPhase } from '../plan/review.js';
+import { reviewPhase, reviewWhole } from '../plan/review.js';
 import { getConfig } from '../prompts.js';
 import { Flow, RoundCtx, TurnState, PASS_ROUNDS_WHEN_UNBOUNDED, DIFF_REVIEW_MAX_CHARS } from './turn-state.js';
 import { pushToWindow } from './window.js';
@@ -262,7 +262,7 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
    * Held every time they fail: the way out is a pass, `stuck`, or the round budget.
    */
   if (confirmSpec && !stuck) {
-    const r = await runConfirm(phaseFile, confirmSpec, st.turnAbort?.signal);
+    const r = await runConfirm(phaseFile, confirmSpec, st.turnAbort?.signal, String(params.wrong_check ?? '').trim());
     if (r.state !== 'passed') {
       log('INFO', 'phase_confirm_hold', { round: String(round) });
       pushToWindow('user', renderToolResult(getPrompt('confirmFailed', { FAILURE: renderFailure(r) })));
@@ -276,7 +276,7 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
      * yes cannot hold a worker forever. Files changed since this process started are what is reviewed.
      */
     const startedAt = Date.now() - process.uptime() * 1000;
-    const review = await reviewPhase(phaseFile, confirmSpec, startedAt, st.turnAbort?.signal);
+    const review = await reviewPhase(phaseFile, confirmSpec, r, startedAt, st.turnAbort?.signal);
     st.phaseReviews++;
     const max = getConfig('planReviewMax', 3);
     if (review.verdict === 'reject') {
@@ -292,6 +292,26 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
       log('INFO', 'phase_review_final_reject', { round: String(round), reviews: String(st.phaseReviews) });
     } else {
       writeResult(phaseFile, { ...r, review: { ...review, reviews: st.phaseReviews } });
+    }
+  }
+  /**
+   * THE WHOLE FEATURE, AT THE PARENT'S DOOR, once every phase is done — see `reviewWhole`. A rejection
+   * holds the finish; when the rounds are spent the turn ends and the operator reads what is still open,
+   * because a report that leaves it out is the failure this exists for.
+   */
+  let stillOpen = '';
+  const whole = parentStuck || stuck ? null : wholeReviewDue(result);
+  if (whole) {
+    const review = await reviewWhole(whole, st.turnAbort?.signal);
+    const left = noteWholeReview(review.verdict === 'approve');
+    if (review.verdict === 'reject') {
+      log('INFO', 'whole_review_reject', { round: String(round), left: String(left) });
+      if (left > 0) {
+        pushToWindow('user', renderToolResult(getPrompt('wholeRejected', { FINDINGS: review.findings, LEFT: String(left) })));
+        pushMessage('assistant', '[tool: finish(...) — held: the review of the whole feature rejected it]');
+        return 'continue';
+      }
+      stillOpen = `\n\nStill open, from the last review of the whole feature:\n${review.findings}`;
     }
   }
   // Written beside the run, because the container is thrown away and the transcript is not indexed.
@@ -314,7 +334,7 @@ export async function finishTurn(turn: TurnState, c: RoundCtx, params: Record<st
       // distinction exists to prevent.
       ? '\n\n(This directory is not a git repository, so what changed could not be read.)'
       : '\n\nNo files were changed.';
-  const composed = `${result}${evidence}`;
+  const composed = `${result}${stillOpen}${evidence}`;
   addMessage('assistant', composed);
   /**
    * THE ANSWER IS RECORDED AT THIS DOOR TOO. Only the reply exit called `recordAnswer`, so a turn that
