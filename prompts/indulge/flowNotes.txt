@@ -1,0 +1,12 @@
+{{SOURCES}}
+
+Answer each question below by following the code above from the trigger to the last effect.
+
+{{FLOWS}}
+
+An answer is the chain in running order: every Class.Method that hands over to the next, the condition where the path splits, each screen shown, each server call, each value stored and where. Name them exactly. Start with the trigger, join steps with " → ", put a split in brackets. At most 1100 characters. Only what the code above shows; where the chain leaves these files, name the call that leaves.
+
+Reply with JSON only:
+{"notes":[{"id":"f0","a":"…","cite":[{"path":"<path as shown above>","from":<line>,"to":<line>}]}]}
+
+`cite` holds one entry per step of the chain.

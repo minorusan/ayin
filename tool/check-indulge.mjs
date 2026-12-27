@@ -1080,6 +1080,11 @@ ok(EM.cosine([2, 0], [8, 0]) === 1, 'magnitude is divided out — only DIRECTION
     're-running embeds nothing — resumable, like every other stage');
   ok(EM.loadVectors(vstore)[0].model === EM.embedModel(),
     'every vector records the model that produced it — a vector is only comparable to its own kind');
+  const [kept] = vstore.chunks();
+  vstore.saveChunk({ ...kept, answer: `${kept.answer} And now more.` });
+  const r3 = await EM.embedCorpus({ store: vstore, embed: async () => [4, 5, 6] });
+  ok(r3.embedded === 1 && EM.loadVectors(vstore).find((v) => v.chunkId === kept.chunkId).vector[0] === 4 && (await EM.embedCorpus({ store: vstore, embed: async () => [7] })).embedded === 0,
+    'a note rewritten under the same id gets a new vector, once', JSON.stringify(r3));
   // A stop only means something when there is work left, so give it one.
   vstore.saveChunk({
     chunkId: 'v2', questionId: 'q2', repoKey: vstore.key, domains: ['d'], question: 'Q2', answer: 'A2',
@@ -1138,6 +1143,72 @@ ok(EM.cosine([2, 0], [8, 0]) === 1, 'magnitude is divided out — only DIRECTION
   writeFileSync(join(repo, 'Pack.cs'), 'class Pack {\n  Opener other;\n}\n');
   ok((await run(async () => reply)).calls === 1, 'changed source is asked about again');
   store.endRun('n');
+}
+
+// ── notes that follow a path across files ────────────────────────────────────────
+{
+  const F = await import(`file://${join(ROOT, 'dist', 'indulge', 'flows.js')}`);
+  const RL = await import(`file://${join(ROOT, 'dist', 'indulge', 'related.js')}`);
+  const repo = join(TMP, 'flows-repo'); mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, 'Tap.cs'), 'class Tap {\n  void OnTap() { server.Claim(); }\n}\n'); writeFileSync(join(repo, 'Server.cs'), 'class Server {\n  void Claim() { save(); }\n}\n');
+  const store = S.openStore(repo); store.beginRun({ runId: 'f', domains: ['d'], headSha: '' });
+  const files = ['Tap.cs', 'Server.cs']; for (const p of files) store.addFile({ domain: 'd', path: p, why: 't', depth: 0 });
+  const list = JSON.stringify({ flows: ['what happens when the player taps claim?', 'what happens when the claim fails?', 'what happens at start?'].map((q) => ({ q, from: 'Tap.OnTap', to: 'Server.Claim' })) });
+  const note = (id, a, path) => ({ id, a, cite: [{ path, from: 1, to: 2 }, { path: 'Server.cs', from: 2, to: 2 }] });
+  const calls = []; let answer = 'Tap.OnTap → Server.Claim';
+  const model = async (p) => { calls.push(p); if (/List the flows/.test(p)) return list;
+    const n = (p.match(/^- f\d+:/gm) || []).length; return JSON.stringify({ notes: Array.from({ length: n }, (_, i) => note(`f${i}`, answer, i === 1 ? 'Server.cs' : 'Tap.cs')).slice(0, 2) }); };
+  const run = (ask = model, extra = {}) => F.writeFlows({ store, repoPath: repo, files, ask, areaChars: 10_000, ...extra });
+
+  const down = await run(async () => { throw new Error('down'); });
+  ok(down.failedCalls === 1 && down.written === 0 && store.chunks().length === 0, 'a failed listing leaves nothing behind');
+  const half = await run(async (p) => { if (/List the flows/.test(p)) return list; throw new Error('killed'); });
+  ok(half.failedCalls === 1 && F.readAreas(store)[0].flows.length === 3, 'the list of paths survives a run killed right after it');
+  const first = await run();
+  ok(first.written === 2 && first.unproven === 1 && calls.length === 1 && !/List the flows/.test(calls[0]), 'the next run answers them without listing again', JSON.stringify(first));
+  ok(store.chunks().every((c) => RL.isFlow(c) && c.files.length >= 1), 'they are marked as paths');
+  ok((await run()).calls === 0, 'nothing is asked twice, the unproven one included');
+
+  const ids = store.chunks().map((c) => c.chunkId).sort().join(); answer = 'Tap.OnTap → Server.Claim → Server.Log';
+  writeFileSync(join(repo, 'Server.cs'), 'class Server {\n  void Claim() { save(); Log(); }\n}\n');
+  const again = await run(model, { files: [] });
+  ok(again.written === 2 && store.chunks().map((c) => c.chunkId).sort().join() === ids && store.chunks().every((c) => /Log/.test(c.answer)),
+    'a changed file rewrites the paths through it, in place', JSON.stringify(again));
+  const [a, b] = store.chunks();
+  ok(RL.relatedFlows(store.chunks(), [a]).map((c) => c.chunkId).join() === b.chunkId && RL.relatedFlows([a, b], [a, b]).length === 0,
+    'a path through the same lines is related; one already shown is not named again');
+  ok((await INJ.corpusSearch(repo, 'player taps claim', 1)).includes(`Paths through the same code`), 'a search names the related paths');
+  store.endRun('f');
+}
+
+{
+  const K = await import(`file://${join(ROOT, 'dist', 'indulge', 'keyword.js')}`);
+  const note = (chunkId, question, answer, file) => ({ chunkId, question, answer, files: [file] });
+  const notes = [note('a', 'How is the badge updated?', 'Menu.UpdateNewItems sets the red dot when a card arrives', 'src/Menu.cs'),
+    note('b', 'What does this constant mean?', 'It is the size of the draw pile', 'src/Pile.cs'),
+    note('c', 'How is a card moved?', 'Card.Move animates it', 'src/Card.cs')];
+  ok(K.byWords(notes, 'what turns the red dot on when new cards arrive?', 5)[0] === 'a' && !K.byWords(notes, 'red dot', 5).includes('b'), 'words find the note that holds them, inside identifiers too');
+  ok(K.byWords(notes, 'the of and', 5).length === 0, 'a question of filler words matches nothing');
+  ok(K.combine(['b', 'c'], ['a', 'c']).join() === 'c,b,a', 'what both rankings hold comes first, then meaning, then words');
+}
+{
+  const { cutAreas } = await import(`file://${join(ROOT, 'dist', 'indulge', 'areas.js')}`);
+  const pad = '\n//' + 'x'.repeat(900);
+  const file = (name, uses) => ({ path: `src/${name}.cs`, text: `class ${name} { ${uses.map((u) => `${u} _${u.toLowerCase()};`).join(' ')} }${pad}` });
+  // Two features; every file uses Logger, and Bank serves both.
+  const files = [file('Logger', []), file('Bank', ['Logger']),
+    file('ShopView', ['ShopLogic', 'Logger']), file('ShopLogic', ['ShopView', 'IBank', 'Logger']), file('ShopItem', ['ShopLogic', 'Logger']),
+    file('ClubView', ['ClubLogic', 'Logger']), file('ClubLogic', ['ClubView', 'IBank', 'Logger']), file('ClubItem', ['ClubLogic', 'Logger'])];
+  const cuts = cutAreas(files, 5_600);
+  const all = cuts.flatMap((c) => c.files).sort();
+  ok(all.length === files.length && new Set(all).size === files.length, 'every file belongs to exactly one area');
+  const home = (n) => cuts.findIndex((c) => c.files.includes(`src/${n}.cs`));
+  ok(home('ShopView') === home('ShopLogic') && home('ShopItem') === home('ShopLogic') && home('ClubView') === home('ClubLogic') && home('ShopLogic') !== home('ClubLogic'),
+    'a feature stays whole though everything mentions the logger', JSON.stringify(cuts.map((c) => c.files.map((f) => f.slice(4, -3)))));
+  const lent = cutAreas(files, 7_000);
+  ok(lent.length > 1 ? lent.some((c) => c.near.length > 0) && lent.every((c) => c.near.every((f) => !c.files.includes(f))) : false,
+    'an area borrows files of another, never its own', JSON.stringify(lent.map((c) => c.near)));
+  ok(JSON.stringify(cutAreas(files, 5_600)) === JSON.stringify(cuts), 'the same files are cut the same way');
 }
 
 // ── prompt-level lookup: /embed, /embedthis, and the automatic first prompt ──────

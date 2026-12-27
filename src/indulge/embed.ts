@@ -21,6 +21,7 @@
  * the field, domains narrow it again, and cosine only ever ranks what survives.
  */
 
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import { getConfigString } from '../prompts.js';
@@ -142,6 +143,8 @@ export interface VectorRecord {
   vector: number[];
   /** How the text was put together (`VECTOR_FORM`). Absent: question and answer only. */
   form?: number;
+  /** Which text it was made of (`textId`). Absent on older records, which are taken as current. */
+  text?: string;
 }
 
 /**
@@ -260,6 +263,8 @@ export function loadVectors(store: IndulgeStore): VectorRecord[] {
   return vectors;
 }
 
+const textId = (text: string): string => createHash('sha1').update(text).digest('hex').slice(0, 12);
+
 export interface EmbedReport {
   model: string;
   embedded: number;
@@ -288,7 +293,7 @@ export async function embedCorpus(opts: {
   const embed = opts.embed ?? ((t: string) => embedText(t, model));
 
   const existing = loadVectors(store);
-  const done = new Set(existing.filter((v) => v.model === model && v.form === VECTOR_FORM).map((v) => v.chunkId));
+  const done = new Map(existing.filter((v) => v.model === model && v.form === VECTOR_FORM).map((v) => [v.chunkId, v]));
   const foreign = existing.filter((v) => v.model !== model).length;
 
   const chunks = store.chunks();
@@ -299,7 +304,11 @@ export async function embedCorpus(opts: {
   // BATCHED. Was one request per chunk, which on a local CPU model meant 847 sequential round trips
   // and a command that looked hung for minutes. Batch size is a property of the API, not the model:
   // OpenAI takes an array (nine requests instead of 847), a single-prompt endpoint takes one.
-  const todo = chunks.filter((c) => !done.has(c.chunkId));
+  // A note rewritten in place keeps its id: by id alone it was found by the words it used to have.
+  const todo = chunks.filter((c) => {
+    const v = done.get(c.chunkId);
+    return !v || (v.text !== undefined && v.text !== textId(noteText(c, model)));
+  });
   report.skipped = chunks.length - todo.length;
   const size = opts.embed ? 1 : embedBatchSize();   // an injected embedder is per-text by contract
   let processed = 0;
@@ -320,7 +329,7 @@ export async function embedCorpus(opts: {
       for (let k = 0; k < batch.length; k++) {
         const rec: VectorRecord = {
           chunkId: batch[k].chunkId, domains: domainsOf(batch[k]), model,
-          dim: vectors[k].length, vector: vectors[k], form: VECTOR_FORM,
+          dim: vectors[k].length, vector: vectors[k], form: VECTOR_FORM, text: textId(texts[k]),
         };
         appendFileSync(vectorsPath(store), JSON.stringify(rec) + '\n');
         report.embedded++;

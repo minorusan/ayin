@@ -25,6 +25,8 @@ import { answerQuestions } from './answer.js';
 import { languageFor } from '../entangle/index.js';
 import { discoverDomain, isTestFile } from './discover.js';
 import { embedCorpus } from './embed.js';
+import { writeFlows, type FlowsReport } from './flows.js';
+import { isFlow } from './related.js';
 import { canGroup, writeNotes } from './notes.js';
 import { generateQuestions } from './questions.js';
 import { refreshActiveModel } from '../llm/manager.js';
@@ -69,6 +71,8 @@ export interface IndulgeArgs {
    */
   update?: boolean;
   embedOnly: boolean;
+  /** `--flows`: only the whole-path notes, for the files the corpus already covers. */
+  flows?: boolean;
   deep: boolean;
   /** `--per-file`: one file at a time, by angle, instead of notes from groups of related files. */
   perFile?: boolean;
@@ -195,6 +199,7 @@ export function parseArgs(argv: string[]): { args: IndulgeArgs; errors: string[]
       case '--sync': args.sync = true; break;
       case '--corpus': args.corpusKey = value(); break;
       case '--embed': args.embedOnly = true; break;
+      case '--flows': args.flows = true; break;
       case '--deep': args.deep = true; break;
       case '--per-file': args.perFile = true; break;
       case '--depth': args.maxDepth = num(value(), 'depth'); break;
@@ -278,6 +283,7 @@ const USAGE = [
   '  --sync                       pull a newer build from the server this corpus came from',
   '  --import <dir>               install a corpus built elsewhere (an overnight box -> laptop)',
   '  --deep                       full explore investigation per question (~8x slower, more thorough)',
+  '  --flows                      only write notes that follow a path across files, for the files already covered',
   '  --per-file                   ask about one file at a time, by --categories (default: related files together)',
   '  --restart                    discard the corpus and rebuild (default is RESUME)',
   '  --depth N                    reference-walk depth (default 3)',
@@ -426,6 +432,30 @@ async function runQaPass(repoPath: string, args: IndulgeArgs): Promise<number> {
  * instant the edit is committed or reverted. Named in the report, so the skip is a fact rather than
  * a silence.
  */
+/** The flows stage, with its position on the terminal. */
+async function runFlows(
+  store: ReturnType<typeof openStore>, repoPath: string, files: string[], shouldStop: () => boolean, limit?: number,
+): Promise<FlowsReport> {
+  const started = Date.now();
+  let first = -1;
+  out();
+  out(files.length ? `[paths]  through ${files.length} file(s), each area read once` : '[paths]  rewriting those whose code changed');
+  const r = await writeFlows({
+    store, repoPath, files, limit, shouldStop, onStatus: (n) => out(`  ${n}`),
+    onProgress: (done, total, current) => {
+      store.setProgress({ runId: 'flows', stage: 'answer', done, total, current, startedAt: new Date(started).toISOString() });
+      if (first < 0) first = done;
+      const min = (Date.now() - started) / 60_000;
+      const left = done > first ? ` · ~${((min / (done - first)) * (total - done)).toFixed(1)} min left` : '';
+      out(`  ${done}/${total} paths · ${min.toFixed(1)} min elapsed${left}`);
+    },
+  });
+  recordTool('indulge:flows', `files=${files.length}`, JSON.stringify(r));
+  out(`  ${r.written} path(s) written · ${r.unproven} without proof (not stored)`
+    + `${r.failedCalls ? ` · ${r.failedCalls} call(s) FAILED — run again to retry them` : ''}${r.stopped ? ' · stopped, run again to continue' : ''}`);
+  return r;
+}
+
 async function runUpdatePass(repoPath: string, args: IndulgeArgs): Promise<number> {
   const store = openStore(repoPath);
   if (!store.exists()) { out(`No corpus for ${resolve(repoPath)} yet.`); return 2; }
@@ -479,12 +509,15 @@ async function runUpdatePass(repoPath: string, args: IndulgeArgs): Promise<numbe
     row.state = assessChunk(root, repathed);
   }
 
-  const missing = assessed.filter((a) => a.state.state === 'missing');
-  const divergent = assessed.filter((a) => a.state.state === 'divergent');
-  const staleAll = assessed.filter((a) => a.state.state === 'stale');
+  // A path through the code is re-answered as a path (flows.ts), whichever of its files changed or went.
+  const oldFlows = assessed.filter((a) => isFlow(a.chunk) && a.state.state !== 'fresh' && !a.state.uncommitted).length;
+  const single = assessed.filter((a) => !isFlow(a.chunk) || a.state.state === 'fresh' || a.state.uncommitted);
+  const missing = single.filter((a) => a.state.state === 'missing');
+  const divergent = single.filter((a) => a.state.state === 'divergent');
+  const staleAll = single.filter((a) => a.state.state === 'stale');
   const dirty = staleAll.filter((a) => a.state.uncommitted);
   const stale = staleAll.filter((a) => !a.state.uncommitted);
-  const fresh = assessed.length - missing.length - divergent.length - staleAll.length;
+  const fresh = single.length - missing.length - divergent.length - staleAll.length;
 
   /** Every file behind a set of chunks, deduplicated — what the operator recognises. */
   const filesOf = (rows: typeof assessed): string[] =>
@@ -498,6 +531,7 @@ async function runUpdatePass(repoPath: string, args: IndulgeArgs): Promise<numbe
   out(`  stale      ${stale.length}${stale.length ? ` — ${filesOf(stale).length} file(s) changed` : ''}`);
   out(`  uncommitted ${dirty.length}${dirty.length ? ' — skipped, their files have working-tree changes' : ''}`);
   out(`  divergent  ${divergent.length}${divergent.length ? ' — answered off your history, left alone' : ''}`);
+  out(`  paths      ${oldFlows}${oldFlows ? ' — notes that follow a path through changed code, rewritten together' : ''}`);
   out(`  moved      ${moved.length}${moved.length ? ' — git found the rename; paths repaired' : ''}`);
   out(`  deleted    ${missing.length}${missing.length ? ' — the cited file is gone, and git knows of no rename' : ''}`);
 
@@ -526,7 +560,7 @@ async function runUpdatePass(repoPath: string, args: IndulgeArgs): Promise<numbe
     return 0;
   }
 
-  if (!todo.length && !missing.length && !moved.length) { out(''); out('Nothing to update.'); return 0; }
+  if (!todo.length && !missing.length && !moved.length && !oldFlows) { out(''); out('Nothing to update.'); return 0; }
 
   // The same unconditional snapshot `--fix` takes, for the same reason: a corpus is a night on a
   // shared card, and this pass rewrites chunks in place.
@@ -594,6 +628,12 @@ async function runUpdatePass(repoPath: string, args: IndulgeArgs): Promise<numbe
   }
 
   out('');
+  if (oldFlows && !stopping) {
+    const f = await runFlows(store, root, [], () => stopping, budget - done);
+    refreshed += f.written;
+    failed += f.unproven;
+  }
+
   out(`${repathed} re-pathed · ${refreshed} refreshed · ${retired} retired · ${failed} unanswered${stopping ? ' · stopped early' : ''}`);
   if (refreshed > 0) out('Vectors for the new answers: ayin indulge --embed');
   return 0;
@@ -1296,6 +1336,22 @@ export async function runIndulge(argv: string[]): Promise<number> {
 
   const store = openStore(repoPath);
 
+  if (args.flows) {
+    if (!store.exists()) { out(`No corpus for ${repoPath} yet — run indulge first.`); return 2; }
+    await refreshActiveModel();
+    if (!canGroup()) { out('The loaded model\'s window is too small to follow a path across files.'); return 2; }
+    const backup = store.snapshot('flows');
+    if (!backup) { out('could not write a backup of the corpus — nothing was changed'); return 1; }
+    out(`backup: ${backup}`);
+    let stopping = false;
+    process.on('SIGINT', () => { stopping = true; out('\nstopping after the current call — everything written so far is kept'); });
+    await initSession();
+    recordPrompt(`ayin indulge --flows --repoPath ${repoPath}`);
+    const r = await runFlows(store, repoPath, store.files().map((f) => f.path).filter((f) => args.keepTests || !isTestFile(f)), () => stopping, args.maxQuestions);
+    if (r.written) out('Vectors for the new notes: ayin indulge --embed');
+    return r.failedCalls ? 1 : 0;
+  }
+
   if (args.report) {
     if (!store.exists()) { out(`No corpus for ${repoPath} yet — run indulge first.`); return 2; }
     const r = writeReport({ store, repoPath });
@@ -1529,7 +1585,11 @@ export async function runIndulge(argv: string[]): Promise<number> {
       out();
       out(`  ${n.written} note(s) from ${n.calls} call(s) · ${n.unproven} without proof (not stored)`
         + `${n.skipped ? ` · ${n.skipped} already done` : ''}${n.failedCalls ? ` · ${n.failedCalls} call(s) FAILED — run again to retry them` : ''}`);
-      return finish(`${n.written} note(s)`);
+      let paths = 0;
+      if (!shouldStop() && args.maxQuestions === undefined) {
+        paths = (await runFlows(store, repoPath, mine, shouldStop)).written;
+      }
+      return finish(`${n.written} note(s) · ${paths} path(s)`);
     }
 
     out();

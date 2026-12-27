@@ -1,0 +1,10 @@
+{{SOURCES}}
+
+List the flows in the code above: up to {{MAX}}.
+
+A flow starts at a trigger (a user action, a server event, a timer, start-up, a result arriving, a failure) and ends at its last effect (what the user sees, what is saved, what is sent). It crosses files: leave out what one file does alone. Cover every feature above, its main path first, then the paths taken when something is missing, late, refused or over.
+
+Write each as the question a developer who has not read this code would type: starting with "What happens when" or "How", in plain words, the feature and the trigger, no class names. No two flows with the same path.
+
+Reply with JSON only:
+{"flows":[{"q":"…","from":"Class.Method","to":"Class.Method"}]}

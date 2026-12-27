@@ -1300,7 +1300,7 @@ agent training or mentoring ayin, runs `ayin session list` and then `ayin sessio
 - **What comes back** is every chat line `addMessage` wrote between the post and the end of the job. Each
   line is clipped to 20k characters, and the log keeps the last 2000 lines. A job typed while idle ends when
   `handleInput` returns. A job queued into a running turn ends when that turn does (`noteIdle`).
-- **Port**: 7773, else the next free one. Each bind attempt removes its own `listening` listener when it fails; a surviving one fired on the retry's success and made a second session link its pages to the first session's port (`check:cli` holds 7773 to exercise this).
+- **Port**: 7773, else the next free one, up to 64 tries. A `--remote` session that gets none exits and says so, which `ayin serve` passes on; it used to wait out its start-up time and name no reason. Each bind attempt removes its own `listening` listener when it fails; a surviving one fired on the retry's success and made a second session link its pages to the first session's port (`check:cli` holds 7773 to exercise this).
 - **Routes**, on the session's own server (port 7773 and up, recorded in `~/.ayin-cli/daemon-<pid>.json`):
   - `GET /api/session` returns the session id, busy flag and cwd.
   - `POST /api/session/message {sessionId, text}` returns 202 `{id, queued}`.
@@ -5728,6 +5728,9 @@ structural and **may match nothing in the repo** — in which case indulge recor
 stops. It never invents a file list to have something to work with; a corpus containing invented
 files is worse than no corpus, because it is confidently wrong at retrieval time.
 
+**A build ends with notes that follow a path across files** (`flows.ts`; links between them in `related.ts`;
+docs/INDULGE.md "Notes that follow a path").
+
 **By default questions and answers are written together, from groups of related files** (`notes.ts`,
 docs/INDULGE.md "Notes from related files together"). The stages below describe `--per-file`, which also
 serves small windows and `--deep`.
@@ -6061,7 +6064,7 @@ Search narrows by name, then ranks by cosine:
 
 Verified on a real corpus: *"why might the box come out the wrong size"* returns the `tailApex`
 bounding-box chunk while sharing almost no words with it. If nothing is embedded or the endpoint is
-down, `corpus_search` silently falls back to the keyword path — the header says `[semantic]` or
+down, `corpus_search` falls back to the keyword path alone (normally both rank, `keyword.ts`) — the header says `[semantic]` or
 `[keyword]` so which one answered is never a guess.
 
 **What a question must be** (`questionBatch.txt`, `questionBatchMulti.txt`). In a corpus of 2,870 recent chunks half

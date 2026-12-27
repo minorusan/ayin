@@ -557,6 +557,60 @@ about the same (60% against 62%, on an unfinished build).
 `--per-file` is the old path, and the only one that uses `--categories`. Smaller windows and `--deep` take
 it too.
 
+## Notes that follow a path (`flows.ts`)
+
+"What happens after the user claims a prize" runs through more files than a group holds, and no note
+answered it. After the group notes, a build cuts the same files into areas as large as the window allows,
+asks for a list of the paths in each (trigger to last effect), then for their answers four at a time. The
+sources open every prompt, so an area is read once.
+
+```
+ayin indulge --flows                        # add them to a corpus that exists; backs it up first
+ayin indulge --embed                        # then make them searchable by meaning
+```
+
+**Areas** (`areas.ts`). A path is only seen whole if its files are read together. Grouping by plain mentions,
+as `notes.ts` does, lets what everything mentions pull unrelated files in: a reward path ended up in three
+areas, and no note described it. So a name counts for less the more files mention it, a file goes where the
+largest share of its links is, and a seventh of each area is files borrowed from others. How often two files
+changed in one commit are read together:
+
+| | plain mentions | by share of links | and borrowing |
+|---|---|---|---|
+| a 488-file C# game | 43% | 64% | 71% |
+| a 384-file TypeScript server | 28% | 36% | 42% |
+
+**Result.** The same 30 blind questions, on the same code, 8 notes each:
+
+| | facts found | questions about a path | fully covered |
+|---|---|---|---|
+| no path notes | 52% | 31% | 8 of 30 |
+| path notes | 63% | 50% | 12 of 30 |
+| path notes, search by meaning and words (below) | 66% | 65% | 14 of 30 |
+
+390 paths over 488 files took about 55 minutes. All 30 questions are about one feature, so read this as a
+direction, not a rate. An area of loosely related helpers has few real paths: there many of these notes stay
+inside one file. Test code is left out unless `--keep-tests` is given.
+
+**Stopping and changed code.** The lists are kept in `flows.json`, so a stopped run goes on where it was.
+`--update` rewrites, in place, the paths whose cited code changed, and reads only the areas that hold them.
+A path without a valid citation is not stored and not asked again until its question or code changes.
+
+**Related paths** (`related.ts`). Under its notes a search names up to three paths that cite the same lines.
+They are worked out at search time, so they cannot point at a note that has since changed.
+
+## Search is by meaning and by words (`keyword.ts`)
+
+The embedding model is small, and for some questions its first thirty notes miss the one that answers, which
+shares plain words with the question. Notes are therefore ranked twice, by vector and by BM25 over question,
+answer and file names (identifiers split into words), and the two orders are merged by place, words at half
+weight. Facts found in 8 notes, on three versions of one corpus: 52 to 59%, 65 to 66%, 63 to 66%.
+
+A message's lookup returns 8 notes per question; with 3 it held 49% of the facts instead of 67%.
+
+A vector stores a fingerprint of the text it was made of. A note rewritten in place keeps its id, and by id
+alone `--embed` skipped it: it was still found by the words it used to have.
+
 ## Categories are angles, and you invent them
 
 ```

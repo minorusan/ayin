@@ -2147,7 +2147,12 @@ async function runInteractive(): Promise<void> {
     if (u.main) void refreshTokens();
   });
 
-  startPromptServer();
+  startPromptServer(process.cwd(), (r) => {
+    // A session with no screen is reachable only through this server: without it nobody can ever talk to it.
+    if (!('error' in r) || !process.argv.includes('--remote')) return;
+    addMessage('system', `session server: ${r.error}`);
+    process.exit(1);
+  });
 
   /**
    * The review page's route into the session. `handleInput` decides whether this starts a turn or joins

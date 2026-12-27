@@ -16,7 +16,7 @@ export const tool: Tool = {
   description:
     'Search what a previous `ayin indulge` run already answered about THIS repo — questions, answers and the code they cite. '
     + 'Use it before investigating something from scratch: the answer may already exist, with citations. '
-    + 'Searches by meaning, so ask a full question; naming a class or file narrows it to that. Returns nothing if no corpus has been built.',
+    + 'Searches by meaning and by the words used, so ask a full question; naming a class or file narrows it to that. Returns nothing if no corpus has been built.',
   parameters: [
     { name: 'query', type: 'string', description: 'What you want to know, as a question; name the class or file if you know it', required: true },
     { name: 'limit', type: 'number', description: 'Max results (default 8, max 12)', required: false },

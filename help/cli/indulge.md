@@ -58,6 +58,8 @@ minute, or by `ayin indulge --resume`; a failing step backs off and stops after 
                              builds by itself whenever it runs in this repo
     --sync                   pull a newer build now, from the same server
     --deep                   full investigation per question, slower and more thorough
+    --flows                  only write notes that follow a path across files, for the files the corpus
+                             already covers (backs the corpus up first; run it again to continue)
     --per-file               ask about one file at a time, by --categories; the default writes notes
                              from groups of related files
     --restart                discard the existing corpus and rebuild (default resumes)

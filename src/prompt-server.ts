@@ -35,7 +35,8 @@ import { agentActivity } from './agent-activity.js';
 import { RemoteError, promptsForSession, remoteSession, replyToPrompt, submitRemote, waitRemote } from './remote.js';
 
 const BASE_PORT = 7773;
-const PORT_TRIES = 12;
+/** One per session on this machine, plus whatever else sits on these ports. */
+const PORT_TRIES = 64;
 
 let chosenPort = 0;
 

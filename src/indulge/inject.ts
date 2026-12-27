@@ -24,6 +24,8 @@
  * rather than permanent, and it never churns the KV-cached prefix.
  */
 
+import { byWords, combine } from './keyword.js';
+import { isFlow, relatedFlows } from './related.js';
 import { relative, resolve } from 'node:path';
 import { log } from '../log.js';
 import { currentTrace, trace } from '../trace.js';
@@ -242,8 +244,11 @@ function coverageNote(chunks: Array<{ domains?: string[]; domain?: string }>): s
     + `this repository.`;
 }
 
+/** How deep each ranking is read before the two are combined. */
+const RANK_DEPTH = 100;
+
 /** `shown` holds the notes earlier lookups of the same turn returned: they are skipped, and these are added. */
-export async function corpusSearch(repoPath: string, query: string, limit = 3, shown = new Set<string>()): Promise<string> {
+export async function corpusSearch(repoPath: string, query: string, limit = PROMPT_INJECT_LIMIT, shown = new Set<string>()): Promise<string> {
   return tracedAsync('rag.search', { query: query.slice(0, 200), limit }, () => corpusSearchInner(repoPath, query, limit, shown), searchMeasure);
 }
 
@@ -305,18 +310,18 @@ async function corpusSearchInner(repoPath: string, query: string, limit: number,
       // asking cosine for `limit` and stopping there is what buried it.
       const wide = rerankEnabled() ? Math.max(limit, rerankCandidates()) : limit;
       const hits = vectorSearch(vectors, qv, {
-        limit: wide,
+        limit: Math.max(wide, RANK_DEPTH),
         within: strongIds.size ? strongIds : undefined,
       });
       if (hits.length) {
-        const ordered = chunksByIds(all, hits.map((h) => h.chunkId));
+        const ordered = chunksByIds(all, combine(hits.map((h) => h.chunkId), byWords(pool, query, RANK_DEPTH)).slice(0, wide));
         if (!rerankEnabled()) {
-          return render(repoPath, store, shown, ordered.slice(0, limit), query, named, 'semantic');
+          return render(repoPath, store, all, shown, ordered.slice(0, limit), query, named, 'semantic');
         }
         const scored = await rerank(query, ordered.map((c) => `${c.question}\n\n${c.answer}`));
         // Fails open: no reranker, no reordering, and cosine's order stands.
         if (!scored.length) {
-          return render(repoPath, store, shown, ordered.slice(0, limit), query, named, 'semantic');
+          return render(repoPath, store, all, shown, ordered.slice(0, limit), query, named, 'semantic');
         }
         const floor = rerankFloor();
         const kept = scored.filter((h) => h.score >= floor).slice(0, limit);
@@ -386,7 +391,7 @@ async function corpusSearchInner(repoPath: string, query: string, limit: number,
         // literal pass — rendering an EMPTY `kept` here printed "0 of 921 chunk(s) match [semantic]",
         // which is the shape of an answer wrapped around nothing.
         if (kept.length) {
-          return render(repoPath, store, shown, kept.map((h) => ordered[h.index]), query, named, 'semantic');
+          return render(repoPath, store, all, shown, kept.map((h) => ordered[h.index]), query, named, 'semantic');
         }
       }
     } catch (e) {
@@ -429,13 +434,13 @@ async function corpusSearchInner(repoPath: string, query: string, limit: number,
   const why = belowFloor
     ? 'nothing cleared the semantic floor, so these are LITERAL matches on the words you used'
     : vectorNote;
-  const body = render(repoPath, store, shown, scored.map((s2) => s2.chunk), query, named, 'keyword', why);
+  const body = render(repoPath, store, all, shown, scored.map((s2) => s2.chunk), query, named, 'keyword', why);
   return belowFloor ? `${belowFloor}\n${body}` : body;
 }
 
 /** One rendering for both passes — the agent should not be able to tell which found the chunk. */
 function render(
-  repoPath: string, store: ReturnType<typeof openStore>, shown: Set<string>, chunks: Chunk[],
+  repoPath: string, store: ReturnType<typeof openStore>, all: Chunk[], shown: Set<string>, chunks: Chunk[],
   query: string, named: NameHit[], how: 'semantic' | 'keyword', why?: string,
 ): string {
   // Only names that actually decided the result are named. Reporting a weak fuzzy hit as "matched
@@ -471,8 +476,15 @@ function render(
     }
     out.push(state.label);
     out.push(`Q. ${chunk.question}`);
-    out.push(chunk.answer.length > MAX_ANSWER_CHARS ? `${chunk.answer.slice(0, MAX_ANSWER_CHARS)}\u2026` : chunk.answer);
+    // A path cut in the middle has lost its end, which is what was asked about.
+    out.push(chunk.answer.length > MAX_ANSWER_CHARS && !isFlow(chunk) ? `${chunk.answer.slice(0, MAX_ANSWER_CHARS)}\u2026` : chunk.answer);
     out.push(`cited: ${chunk.citations.map((c) => `${citeLabel(c)}`).join(' \u00b7 ')}`);
+  }
+  const next = relatedFlows(all.filter((c) => !shown.has(c.chunkId)), chunks);
+  if (next.length) {
+    out.push('');
+    out.push('Paths through the same code; corpus_search with one of these questions shows it:');
+    for (const c of next) out.push(`- ${c.question}`);
   }
   out.push('');
   out.push(gone.length
@@ -512,7 +524,7 @@ export function clearPendingCorpus(): void { pending = null; }
  */
 /** Enough to carry the repro snippet, which is where the identifiers usually are. */
 const QUERY_SOURCE_CHARS = 1800;
-/** K=10 is where recall plateaus; past it the curve is flat and the tokens are wasted. */
+/** Per question: 3 notes held 49% of the facts an answer needs, 8 held 67%, for about 1,000 more tokens. */
 const PROMPT_INJECT_LIMIT = 8;
 
 /** A prompt this long states a task (a pasted ticket, a spec), wherever in the session it comes. */
@@ -525,8 +537,6 @@ export function promptStatesTask(prompt: string, nth: number): boolean {
 
 /** A message asks about several things; more lookups than this is a briefing. */
 const MAX_QUESTIONS = 3;
-/** Notes per question when there are several. One question alone gets PROMPT_INJECT_LIMIT. */
-const NOTES_PER_QUESTION = 3;
 
 /** The questions in a reply, one per line. Null when it says NONE. */
 export function readQuestions(said: string): string[] | null {
@@ -645,7 +655,7 @@ async function corpusForPromptInner(repoPath: string, prompt: string): Promise<s
   const shown = new Set<string>();
   const found: string[] = [];
   for (const q of questions) {
-    const out = await corpusSearch(repoPath, q, questions.length > 1 ? NOTES_PER_QUESTION : PROMPT_INJECT_LIMIT, shown);
+    const out = await corpusSearch(repoPath, q, PROMPT_INJECT_LIMIT, shown);
     if (!/^No corpus|^Nothing in the corpus|^Query too short/.test(out)) found.push(out);
   }
   return found.length ? found.join('\n\n') : null;
