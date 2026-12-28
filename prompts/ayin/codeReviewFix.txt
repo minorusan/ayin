@@ -1,0 +1,6 @@
+Work through the code review above. It is saved in {{REVIEW}}; read that file if any of it is missing here.
+- Check every finding against the code before acting. Right: fix it. Wrong: leave the code alone and keep the evidence.
+- Fix all must-fix and should-fix findings and build the missing requirements. Take a note only when it is a few lines.
+- Where the review asks for my decision, do not guess: leave it and ask me.
+- Build and run the tests this repo has for what you touched. Do not commit unless I asked for commits.
+Finish with three short lists: fixed · left alone, and why · needs my decision.

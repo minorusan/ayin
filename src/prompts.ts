@@ -228,6 +228,8 @@ export const KNOWN_CONFIG_KEYS = [
   // pass. Default 3: a refactor touching forty behaviours must not become forty model calls on a shared
   // card, and what was skipped is named in the fact rather than passing silently.
   'unityLogicReviewMax',
+  // What `/code-review` runs on: a Claude Code model name. Default `opus`.
+  'codeReviewModel',
 ];
 
 export function getConfigString(key: string): string | undefined {

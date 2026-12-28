@@ -3979,6 +3979,37 @@ import the screen).
 Gate: `npm run check:cost` — the arithmetic as a pure function (`computeUsage`), plus the four providers
 and the placement rules.
 
+## `/code-review` (`src/codereview/`) — a stronger model reviews, ayin fixes
+
+`/code-review [ref] [ticket, link or note]` collects the change and what was asked for, has Claude Code
+review it headless, prints the review, and starts a turn in which ayin fixes what holds up.
+
+**Only the operator starts it.** There is no tool for the model. It sends code to a hosted service, also
+from a session set to `/model local`: typing the command is the consent, and what is sent is printed first.
+
+| Part | What it does |
+|---|---|
+| `scope.ts` | The branch's own commits (those no OTHER branch has; a shared branch is compared with its remote copy; a merged main is left out) plus everything uncommitted. A ref replaces that base. Files that hold credentials by name (`SECRET_FILES`) are excluded, tracked or not. Rule files: `CLAUDE.md`, `AGENTS.md`, `AGENT.md`, `BUGBOT.md`, `.ayin/ayin.md`, at the root and in every directory above a changed file |
+| `specs.ts` | Ticket keys from the command, the session's messages, the branch and the commits: the whole ticket, its parent, and the Confluence pages they link to, read with the `/jira-auth` login. Documents named by path (`.md .txt .pdf .png .jpg`). Whatever could not be read is named to Claude and to the operator |
+| `claude.ts` | `claude -p --restricted --strict-mcp-config --tools Read,Grep,Glob`, prompt on stdin, answer held to a JSON schema. No shell, no writes, no web, no connectors, files limited to the repository |
+| `index.ts` | The operator's messages (first and newest whole, up to 60k characters), ayin's last report marked as claims to check, the prompt, the printed review |
+
+- **Ayin reads the ticket, not Claude.** With the account's connectors loaded, one small question was
+  priced at $3.45; without them, $0.05.
+- **The credential goes to the configured site only.** A page link comes out of a ticket or a chat, so
+  its host is compared before anything is sent (`connectors/confluence/page.ts`).
+- **The review enters the window whole** (60k characters, not a tool result's limit), and the fixing
+  message names the saved file for a window that cannot hold it.
+- **The fixing turn is an ordinary task**: every finding is checked against the code first, wrong ones are
+  left with the evidence, questions go to the operator. No must-fix, should-fix or unmet requirement means
+  no turn. Messages typed during the review join it.
+- Everything is kept in `.ayin/reports/code-review-<time>/`: `request.md`, `diff.patch`, the tickets and
+  pages, `review.md`, `review.json`.
+- There is no time limit. The status line shows what Claude is reading; Esc stops it.
+- `/set code-review-model <name>` picks the Claude model (default `opus`).
+
+Gate: `npm run check:codereview`, with a stand-in `claude`.
+
 ## The skeptic pass (`src/qa/skeptic.ts`) — the other question
 
 The QA gate above asks **did this do what was asked**. This asks **how does it break anyway**. They
@@ -4130,7 +4161,9 @@ diff, so when every changed file was landed by `str_replace` / `write_file` this
 returned to the model as its own diff, `tree.ts#ayinWrote`) and none is a test path, the review would
 be a ~45 s round repeating what was shown — measured four of four runs answered it with an unchanged
 second `finish`. A file written by `bash` (a scratch script), or any test file, still brings it back.
-The text is `prompts/ayin/diffReview.txt`.
+The text is `prompts/ayin/diffReview.txt`. It protects existing tests from being bent until they pass, and nothing
+more: it used to say "no test file is modified, revert it", and a run undid the tests it had been asked
+to write. A hunk the run did not make is the operator's and stays.
 
 **Two full views between edits** (`admit.ts`, `FULL_VIEWS_PER_EDIT`). A third `full_view` with no landed
 edit since the last two is refused with `prompts/ayin/fullViewLimit.txt` — edit from the pinned view, or

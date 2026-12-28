@@ -1546,6 +1546,45 @@ async function handleInput(text: string): Promise<void> {
         text = arg;
         break;
       }
+      // `/code-review [ref] [ticket, link or note]` — Claude reviews the change, then the findings become
+      // this session's next task. See src/codereview/.
+      case '/code-review': {
+        busy = true;
+        setAgentStatus('code review…');
+        const { runCodeReview, fixRequest, REVIEW_WINDOW_CHARS } = await import('./codereview/index.js');
+        const { startRun } = await import('./runs.js');
+        const arg = text.slice('/code-review'.length).trim();
+        let review: import('./codereview/index.js').CodeReview | null = null;
+        const outcome = await startRun('code_review', arg, async (ctx) => {
+          review = await runCodeReview(process.cwd(), arg, {
+            signal: ctx.signal,
+            onStatus: (s) => { ctx.onStatus(s); setAgentStatus(s); },
+            say: (s) => addMessage('system', s),
+          });
+          return review.report;
+        }).done;
+        setAgentStatus('');
+        busy = false;
+        const done = review as import('./codereview/index.js').CodeReview | null;
+        if (outcome.ok && done) {
+          addMessage('assistant', done.report);
+          recordSlashTurn(text, done.report, REVIEW_WINDOW_CHARS);
+        } else {
+          addMessage('system', outcome.cancelled ? 'Code review stopped.' : `Code review failed: ${outcome.output.replace(/^Error: /, '')}`);
+        }
+        const waiting = takeStrandedOperatorMessages();
+        if (!outcome.ok || !done?.toFix) {
+          if (outcome.ok) addMessage('system', 'Nothing to fix.');
+          if (waiting.length) { void handleInput(waiting.join('\n\n')); return; }
+          noteIdle();
+          return;
+        }
+        // What the operator typed while Claude was reading comes along: it may well be about the fixes.
+        text = [fixRequest(done.path), ...waiting].join('\n\n');
+        addMessage('system', 'Working through the review.');
+        forceTaskNextTurn();
+        break;
+      }
       // `/present` — bare session toggle (default OFF) for the Presenter pass. `/presentthis <text>`
       // forces it for one turn. Independent of `/qa` — see presenter/index.ts's header doc.
       case '/present': {

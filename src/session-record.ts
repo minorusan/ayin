@@ -108,6 +108,17 @@ export function sessionRecordPath(): string | null {
   return sessionId ? join(SESSIONS_DIR, `${sessionId}.jsonl`) : null;
 }
 
+/** The newest answer the operator was given in this session, or ''. */
+export function lastAnswer(): string {
+  const path = sessionRecordPath();
+  if (!path) return '';
+  try {
+    const rows = readFileSync(path, 'utf-8').slice(-MAX_READBACK).split('\n').filter((l) => l.includes('"kind":"answer"'));
+    const ev = JSON.parse(rows[rows.length - 1] ?? '{}') as { kind?: string; text?: string };
+    return ev.kind === 'answer' && ev.text ? ev.text.trim() : '';
+  } catch { return ''; }
+}
+
 /**
  * The last `limit` user prompts of this session, oldest first.
  *

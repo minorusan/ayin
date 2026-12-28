@@ -51,6 +51,8 @@ export interface JiraIssue {
   /** Present only on a detail fetch. */
   description?: string;
   comments?: JiraComment[];
+  /** The epic or parent task it hangs off. Only on a `full` fetch. */
+  parent?: string;
 }
 
 export interface JiraComment {
@@ -152,21 +154,27 @@ async function callRaw(path: string, init?: { method?: string; body?: unknown })
  * unreadable and enormous — the structure outweighs the words. Walk it and keep the text; a hard
  * newline for each block node so paragraphs and list items do not run together.
  */
-function adfToText(node: unknown): string {
+export function adfToText(node: unknown, links = false): string {
   if (typeof node === 'string') return node;
-  if (Array.isArray(node)) return node.map(adfToText).join('');
+  if (Array.isArray(node)) return node.map((x) => adfToText(x, links)).join('');
   if (!node || typeof node !== 'object') return '';
-  const n = node as { type?: string; text?: string; content?: unknown };
-  if (n.type === 'text' && typeof n.text === 'string') return n.text;
+  const n = node as { type?: string; text?: string; content?: unknown; attrs?: { url?: string }; marks?: Array<{ type?: string; attrs?: { href?: string } }> };
+  if (n.type === 'text' && typeof n.text === 'string') {
+    const href = links ? n.marks?.find((m) => m.type === 'link')?.attrs?.href : undefined;
+    return href && href !== n.text ? `${n.text} (${href})` : n.text;
+  }
   if (n.type === 'hardBreak') return '\n';
-  const inner = n.content ? adfToText(n.content) : '';
+  // `links`: a reader with room for it also gets where links point and where table cells end.
+  if (links && n.attrs?.url && /Card$/.test(n.type ?? '')) return `${n.attrs.url} `;
+  const inner = n.content ? adfToText(n.content, links) : '';
+  if (links && (n.type === 'tableCell' || n.type === 'tableHeader')) return `${inner.trim().replace(/\n+/g, ' / ')} | `;
   const BLOCK = new Set(['paragraph', 'heading', 'listItem', 'codeBlock', 'blockquote', 'rule', 'tableRow']);
   return n.type && BLOCK.has(n.type) ? `${inner}\n` : inner;
 }
 
 /** Cloud sends ADF, Data Center sends a string. Both arrive here. */
-function bodyText(raw: unknown): string {
-  return (typeof raw === 'string' ? raw : adfToText(raw)).replace(/\n{3,}/g, '\n\n').trim();
+function bodyText(raw: unknown, links = false): string {
+  return (typeof raw === 'string' ? raw : adfToText(raw, links)).replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /** Long free text, head and tail kept. A 400-line description is never worth a local model's window. */
@@ -189,10 +197,12 @@ interface RawIssue {
     updated?: string;
     description?: unknown;
     comment?: { comments?: Array<{ author?: { displayName?: string }; created?: string; body?: unknown }> };
+    parent?: { key?: string };
   };
 }
 
-function toIssue(raw: RawIssue, detail: boolean): JiraIssue {
+/** `full`: nothing clipped and links kept, for a reader with a large window (codereview/). */
+function toIssue(raw: RawIssue, detail: boolean, full = false): JiraIssue {
   const f = raw.fields ?? {};
   const issue: JiraIssue = {
     key: raw.key,
@@ -205,11 +215,13 @@ function toIssue(raw: RawIssue, detail: boolean): JiraIssue {
     reporter: f.reporter?.displayName ?? '',
   };
   if (detail) {
-    issue.description = clip(bodyText(f.description)) || '(no description)';
+    const body = (x: unknown, max?: number): string => (full ? bodyText(x, true) : clip(bodyText(x), max));
+    if (full && f.parent?.key) issue.parent = f.parent.key;
+    issue.description = body(f.description) || '(no description)';
     issue.comments = (f.comment?.comments ?? []).map((c) => ({
       author: c.author?.displayName ?? '?',
       created: (c.created ?? '').slice(0, 10),
-      body: clip(bodyText(c.body), 20),
+      body: body(c.body, 20),
     }));
   }
   return issue;
@@ -356,9 +368,9 @@ export async function currentSprintIssues(): Promise<{ issues: JiraIssue[]; scop
  * without permission to see it. Jira does not distinguish them, and pretending otherwise sends the
  * caller looking for the wrong problem.
  */
-export async function issueDetail(key: string): Promise<JiraIssue> {
+export async function issueDetail(key: string, opts: { full?: boolean } = {}): Promise<JiraIssue> {
   const path = (v: '3' | '2'): string =>
-    `/rest/api/${v}/issue/${encodeURIComponent(key)}?fields=${[...FIELDS, 'description', 'comment'].join(',')}`;
+    `/rest/api/${v}/issue/${encodeURIComponent(key)}?fields=${[...FIELDS, 'description', 'comment', ...(opts.full ? ['parent'] : [])].join(',')}`;
   const isNotFound = (err: unknown): boolean => err instanceof JiraError && err.message.includes('404');
 
   // THE ORDER, and why it is not simply `apiVersion`. The search flavour is a HINT here, never the
@@ -374,7 +386,7 @@ export async function issueDetail(key: string): Promise<JiraIssue> {
     try {
       const raw = (await call(path(v))) as RawIssue;
       issueApiVersion = v;
-      return toIssue(raw, true);
+      return toIssue(raw, true, opts.full);
     } catch (err) {
       // A 404 on an UNTRIED flavour is ambiguous — wrong path, or no such issue — so the other one is
       // tried once. Anything else (401, 500, a dead network) is the answer and is raised as it is.
@@ -409,6 +421,12 @@ export async function issueDetail(key: string): Promise<JiraIssue> {
     `no issue ${key} — the credential works (it just authenticated), so this is the issue: either `
     + `the key does not exist or your account cannot see that project.`,
   );
+}
+
+/** Web pages attached to a ticket as links, where a PRD often is. Call after `issueDetail`, which learns the path. */
+export async function issueLinks(key: string): Promise<string[]> {
+  const raw = (await call(`/rest/api/${issueApiVersion ?? '3'}/issue/${encodeURIComponent(key)}/remotelink`)) as Array<{ object?: { url?: string } }>;
+  return raw.map((l) => l.object?.url ?? '').filter(Boolean);
 }
 
 /**

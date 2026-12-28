@@ -178,9 +178,9 @@ export function pushToWindow(role: string, content: string): void {
  * blocked?") reaches a model that never saw the tickets and answers about nothing. Appended as a normal
  * user/assistant pair, clipped like any tool result — a whole sprint dump is not worth the window.
  */
-export function recordSlashTurn(userInput: string, answer: string): void {
+export function recordSlashTurn(userInput: string, answer: string, limit?: number): void {
   pushToWindow('user', userInput);
-  pushToWindow('assistant', clipForWindow(answer));
+  pushToWindow('assistant', clipForWindow(answer, limit));
 }
 
 /**

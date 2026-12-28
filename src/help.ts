@@ -121,6 +121,11 @@ export const HELP: HelpEntry[] = [
     tip: '/skeptic asks the other question: not "is this what you asked for" but "how does it break in production".',
   },
   {
+    name: '/code-review', kind: 'command', section: 'Code',
+    short: 'Claude (Opus) reviews this branch against your messages, the ticket and the PRD; ayin fixes what holds up · /code-review <ref> <ticket, link or note>',
+    tip: '/code-review has Claude check the work against what you asked for, and ayin fixes what it finds.',
+  },
+  {
     name: '/present', kind: 'command', section: 'Code',
     short: 'Presenter pass — a composed answer, with a diagram when it earns one · /presentthis <msg> for one reply',
   },
